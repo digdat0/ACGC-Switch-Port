@@ -17,6 +17,10 @@ ARM CPU. Its graphics are translated to OpenGL ES and run on the Switch GPU.
 > of Nintendo. Everything here is open source; the game's textures, models, sound, music and text are read from
 > your own disc image at run time and are never part of this repository or its releases.
 
+> **Made with AI assistance.** The Switch port was developed with Claude (Anthropic's AI coding assistant), under
+> human direction and tested on real Switch hardware. The decompilation and the PC and Android
+> ports it builds on are the work of their own authors (see [Credits](#credits)).
+
 **Status: v1.0 beta.** The game is fully playable. See [Known issues](#known-issues) before you start, and back up
 your save regularly.
 
