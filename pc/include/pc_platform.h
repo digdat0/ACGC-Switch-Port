@@ -80,9 +80,11 @@
 #include <signal.h>
 #else
 #endif
+#ifndef TARGET_SWITCH /* libnx: no mmap/dladdr; see pc_os.c and pc_main.c */
 #include <sys/mman.h>
 #include <dlfcn.h>
 #include <elf.h>
+#endif
 #endif
 #if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
 #include <setjmp.h>

@@ -535,9 +535,52 @@ static int mSDI_StartInitErr(GAME* game, int player_no, int malloc_flag) {
     return TRUE;
 }
 
+#ifdef TARGET_PC
+/* Orphaned reserve-sign markers. A house-plot sign (SIGN00-SIGN20) turns its own square into
+ * DUMMY_RESERVE while its actor is alive (aRSV_actor_init) and Actor_info_save_actor /
+ * restore_fgdata put the sign back before a save. Towns played on the port turned up with
+ * DUMMY_RESERVE squares and no sign: an invisible obstacle the player has to walk around (the
+ * collision code treats DUMMY_RESERVE as a sign). No actors exist at this point, so any
+ * DUMMY_RESERVE in the saved town is such an orphan: make it a sign again (SIGN00, which
+ * mFM_RenewalReserve numbers properly), so it shows. Other structure markers left in the save are
+ * only counted, for the log. */
+static void mSDI_RepairOrphanMarkers(void) {
+    int repaired = 0;
+    int other_dummies = 0;
+    int bx;
+    int bz;
+    int i;
+
+    for (bz = 0; bz < FG_BLOCK_Z_NUM; bz++) {
+        for (bx = 0; bx < FG_BLOCK_X_NUM; bx++) {
+            mActor_name_t* items = Save_Get(fg[bz][bx]).items[0];
+
+            for (i = 0; i < UT_TOTAL_NUM; i++) {
+                if (items[i] == DUMMY_RESERVE) {
+                    items[i] = SIGN00;
+                    repaired++;
+                } else if (items[i] >= DUMMY_START && items[i] <= DUMMY_START + 0x1FF) {
+                    other_dummies++;
+                }
+            }
+        }
+    }
+
+    if (repaired > 0) {
+        mFM_RenewalReserve();
+    }
+    printf("[PC] town data: %d orphaned reserve-sign markers repaired, %d other structure markers in the save\n",
+           repaired, other_dummies);
+}
+#endif
+
 extern void mSDI_StartInitAfter(GAME* game, int renew_mode, int malloc_flag) {
     GAME_PLAY* play = (GAME_PLAY*)game;
     Animal_c* animals = Save_Get(animals);
+
+#ifdef TARGET_PC
+    mSDI_RepairOrphanMarkers();
+#endif
 
     Common_Set(house_owner_name, -1);
     mEA_InitLetterCardE();

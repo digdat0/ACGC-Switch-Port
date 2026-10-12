@@ -23,6 +23,13 @@ typedef struct {
     int cstick_deadzone;  /* Gamepad C-stick deadzone, percent 0-40 (default 12) */
     int skip_first_job;   /* 1 = skip Tom Nook's part-time job (Deluxe-style), finishes a running job on load */
     int sync_clock;       /* 1 = reset the in-game clock to the device time when a town is loaded */
+#ifdef TARGET_SWITCH
+    /* Switch video (the Video tab and settings.ini; copied into g_pc_switch_* on apply) */
+    int switch_fps;        /* 60, or 30 (the GameCube's rate, each frame shown for two refreshes) */
+    int switch_dynres;     /* 1 = lower the render height in busy scenes to hold switch_fps */
+    int switch_resolution; /* highest render height (16:9), 480-720 */
+    int enable_logging;    /* 1 = stdout.log/stderr.log, profiler and the ZL+ZR+L3 ground dump (switch_glue.c) */
+#endif
 } PCSettings;
 
 extern PCSettings g_pc_settings;

@@ -347,8 +347,16 @@ GLuint pc_gx_texture_upload(void* data, int width, int height, int format, int c
 void   pc_gx_texture_init(void);
 void   pc_gx_texture_shutdown(void);
 void   pc_gx_texture_cache_invalidate(void);
+#ifdef TARGET_SWITCH
+void   pc_gx_texture_frame_start(void);  /* uploads textures finished by the decode thread */
+int    pc_gx_texture_pending(GLuint tex);
+#endif
 
-#ifdef PC_ENHANCEMENTS
+#if defined(PC_ENHANCEMENTS) || defined(TARGET_SWITCH)
+#define PC_GX_EFB_CAPTURE 1
+#endif
+
+#ifdef PC_GX_EFB_CAPTURE
 /* EFB capture: store full-res GL texture from GXCopyTex, retrieve on texture load */
 void   pc_gx_efb_capture_store(uintptr_t dest_ptr, GLuint gl_tex);
 GLuint pc_gx_efb_capture_find(uintptr_t data_ptr);

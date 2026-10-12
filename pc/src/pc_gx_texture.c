@@ -9,6 +9,9 @@
 static int pc_gx_tlut_force_be(void);
 static void decode_rgb5a3_entry(u16 val, u8* r, u8* g, u8* b, u8* a);
 static u32 tlut_content_hash(const void* data, int tlut_fmt, int n_entries, int is_be);
+#ifdef TARGET_SWITCH
+static void compact_tables_init(void);
+#endif
 
 /* --- TLUT stale-data detection ---
  * On GC, gsDPLoadTLUT_Dolphin always re-DMA'd palette data from memory.
@@ -35,7 +38,19 @@ typedef struct {
     u32 wrap_t;
     u32 min_filter;
     u8 external;     /* owned by texture pack, don't delete on eviction */
+    u8 mips;         /* has a generated mip chain (Switch) */
+    u8 live;         /* slot in use */
+    u8 pending;      /* texture still being decoded on the worker thread (Switch) */
+    s16 next;        /* next entry in the same hash bucket, -1 = end */
+    u32 last_use;    /* tex_cache_tick at the last lookup that hit it (LRU) */
 } TexCacheEntry;
+
+/* GL min filter for a GX filter mode (0 = nearest, else linear), with or without mips */
+static GLenum pc_gx_gl_min_filter(u32 filter_mode, int mips) {
+    if (!mips) return filter_mode ? GL_LINEAR : GL_NEAREST;
+    /* bilinear within the nearest mip level: trilinear reads two levels (half-rate on Maxwell) */
+    return filter_mode ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+}
 
 /* Bits-per-pixel for each GC texture format (8 for unknown as safe default) */
 static int gc_format_bpp(u32 format) {
@@ -55,6 +70,30 @@ static u32 tex_content_hash(const void* data, int width, int height, u32 format)
     int bpp = gc_format_bpp(format);
     int data_size = (width * height * bpp) / 8;
     const u8* p = (const u8*)data;
+#ifdef TARGET_SWITCH
+    /* Same bytes, 8 at a time: this runs on every texture bind (hundreds per frame), and the
+     * byte-wise loop cost ~1 us per bind on the A57. */
+    if (data_size >= 8) {
+        u64 h64 = 0xcbf29ce484222325ull ^ (u64)data_size;
+        int head = data_size <= 512 ? data_size : 256;
+        int i;
+        for (i = 0; i + 8 <= head; i += 8) {
+            u64 v; memcpy(&v, p + i, 8);
+            h64 = (h64 ^ v) * 0x100000001b3ull;
+            h64 ^= h64 >> 29;
+        }
+        if (data_size > 512) {
+            for (i = data_size - 256; i + 8 <= data_size; i += 8) {
+                u64 v; memcpy(&v, p + i, 8);
+                h64 = (h64 ^ v) * 0x100000001b3ull;
+                h64 ^= h64 >> 29;
+            }
+        } else {
+            for (; i < data_size; i++) h64 = (h64 ^ p[i]) * 0x100000001b3ull;
+        }
+        return (u32)(h64 ^ (h64 >> 32));
+    }
+#endif
     u32 h = 0x811c9dc5u;
     if (data_size <= 512) {
         /* small texture: hash everything */
@@ -95,44 +134,81 @@ static u32 tlut_content_hash(const void* data, int tlut_fmt, int n_entries, int 
     return h;
 }
 
+/* Entries live in fixed slots chained into hash buckets keyed by the data pointer. The game binds
+ * a few hundred textures a frame; the old linear scan over up to 2048 entries cost milliseconds of
+ * CPU per frame (growing the longer you played), and when it filled up it dropped the oldest half
+ * at once, so everything still in use had to be decoded again in one go. Now a full cache evicts
+ * only the least recently used entry. */
+#define TEX_HASH_SIZE 4096 /* power of two, 2x the entry count */
 static TexCacheEntry tex_cache[TEX_CACHE_SIZE];
-static int tex_cache_count = 0;
+static s16 tex_hash_head[TEX_HASH_SIZE];
+static int tex_cache_count = 0; /* live entries */
+static u32 tex_cache_tick = 0;
 static int tex_cache_hits = 0;
 static int tex_cache_misses = 0;
 
-/* Linear scan. Fine for <=2048 entries at ~100% hit rate. */
+static u32 tex_ptr_bucket(uintptr_t p) {
+    u64 x = (u64)p >> 5; /* GX texture data is 32-byte aligned */
+    x *= 0x9E3779B97F4A7C15ull;
+    return (u32)(x >> 52) & (TEX_HASH_SIZE - 1);
+}
+
 static TexCacheEntry* tex_cache_find(uintptr_t data_ptr, int w, int h, u32 fmt, u32 tlut_name,
                                      uintptr_t tlut_ptr, u32 tlut_hash, u32 data_hash) {
-    for (int i = 0; i < tex_cache_count; i++) {
+    for (int i = tex_hash_head[tex_ptr_bucket(data_ptr)]; i >= 0; i = tex_cache[i].next) {
         TexCacheEntry* e = &tex_cache[i];
         if (e->data_ptr == data_ptr && e->width == w && e->height == h &&
             e->format == fmt && e->tlut_name == tlut_name && e->tlut_ptr == tlut_ptr &&
             e->tlut_hash == tlut_hash && e->data_hash == data_hash) {
+            e->last_use = ++tex_cache_tick;
             return e;
         }
     }
     return NULL;
 }
 
+static void tex_cache_evict(int i) {
+    TexCacheEntry* e = &tex_cache[i];
+    s16* link = &tex_hash_head[tex_ptr_bucket(e->data_ptr)];
+    while (*link >= 0 && *link != i) link = &tex_cache[*link].next;
+    if (*link == i) *link = e->next;
+    if (e->gl_tex) {
+        for (int s = 0; s < 8; s++) {
+            if (g_gx.gl_textures[s] == e->gl_tex)
+                g_gx.gl_textures[s] = 0;
+        }
+        if (!e->external)
+            glDeleteTextures(1, &e->gl_tex);
+    }
+    e->live = 0;
+    tex_cache_count--;
+}
+
 static TexCacheEntry* tex_cache_insert(uintptr_t data_ptr, int w, int h, u32 fmt, u32 tlut_name,
                                        uintptr_t tlut_ptr, u32 tlut_hash, u32 data_hash, GLuint gl_tex) {
+    int slot = -1;
     if (tex_cache_count >= TEX_CACHE_SIZE) {
-        /* evict oldest half */
-        int half = TEX_CACHE_SIZE / 2;
-        for (int i = 0; i < half; i++) {
-            if (tex_cache[i].gl_tex) {
-                for (int s = 0; s < 8; s++) {
-                    if (g_gx.gl_textures[s] == tex_cache[i].gl_tex)
-                        g_gx.gl_textures[s] = 0;
-                }
-                if (!tex_cache[i].external)
-                    glDeleteTextures(1, &tex_cache[i].gl_tex);
-            }
+        u32 oldest = 0xFFFFFFFFu;
+        for (int i = 0; i < TEX_CACHE_SIZE; i++) {
+            u32 age = tex_cache[i].last_use;
+            if (age <= oldest && !tex_cache[i].pending) { oldest = age; slot = i; }
         }
-        memmove(&tex_cache[0], &tex_cache[half], (tex_cache_count - half) * sizeof(TexCacheEntry));
-        tex_cache_count -= half;
+        tex_cache_evict(slot);
+    } else {
+        for (int i = 0; i < TEX_CACHE_SIZE; i++) {
+            if (!tex_cache[i].live) { slot = i; break; }
+        }
     }
-    TexCacheEntry* e = &tex_cache[tex_cache_count++];
+    TexCacheEntry* e = &tex_cache[slot];
+    tex_cache_count++;
+    e->live = 1;
+    e->pending = 0;
+    e->last_use = ++tex_cache_tick;
+    {
+        u32 b = tex_ptr_bucket(data_ptr);
+        e->next = tex_hash_head[b];
+        tex_hash_head[b] = (s16)slot;
+    }
     e->data_ptr = data_ptr;
     e->width = (u16)w;
     e->height = (u16)h;
@@ -146,19 +222,27 @@ static TexCacheEntry* tex_cache_insert(uintptr_t data_ptr, int w, int h, u32 fmt
     e->wrap_t = 0xFFFFFFFF;
     e->min_filter = 0xFFFFFFFF;
     e->external = 0;
+    e->mips = 0;
     return e;
 }
 
 void pc_gx_texture_cache_invalidate(void) {
-    for (int i = 0; i < tex_cache_count; i++) {
-        if (tex_cache[i].gl_tex && !tex_cache[i].external) {
+    for (int i = 0; i < TEX_CACHE_SIZE; i++) {
+        if (tex_cache[i].live && tex_cache[i].gl_tex && !tex_cache[i].external) {
             glDeleteTextures(1, &tex_cache[i].gl_tex);
         }
+        tex_cache[i].live = 0;
     }
+    memset(tex_hash_head, 0xFF, sizeof(tex_hash_head)); /* all -1 */
     tex_cache_count = 0;
 }
 
 void pc_gx_texture_init(void) {
+#ifdef TARGET_SWITCH
+    compact_tables_init();
+#endif
+    memset(tex_cache, 0, sizeof(tex_cache));
+    memset(tex_hash_head, 0xFF, sizeof(tex_hash_head));
     tex_cache_count = 0;
     tex_cache_hits = 0;
     tex_cache_misses = 0;
@@ -670,6 +754,347 @@ static void decode_gc_texture(const void* src, u8* dst_rgba, int w, int h, u32 f
     }
 }
 
+#ifdef TARGET_SWITCH
+/* Upload a decoded texture in the smallest GPU format that gives the same texels, as the GameCube
+ * keeps them: its I4/I8/IA4/IA8, RGB565, RGB5A3 and palette textures are 4-16 bits per texel, the
+ * decoder makes 32. Greyscale -> R8 (+alpha: RG8) with a swizzle; 5/6-bit colour -> RGB565 or
+ * RGB5_A1; 4-bit -> RGBA4; anything else (CMPR blends, 3-bit alpha, RGBA8) stays RGBA8. The decoder
+ * expands n-bit channels as floor(v*255/max): re-quantising gives v back, and the GPU then returns
+ * v/max, the GameCube's own value. Fewer bytes per texel = less of the memory bandwidth the GPU is
+ * short of. Packs in place (rgba is reused). */
+unsigned g_ac_switch_tex_fmt_count[7]; /* R8, RG8, 565, 5551, 4444, RGBA8, total KB saved */
+
+static int fits_bits(int c, int max) { /* c round-trips through `max` levels within 1 */
+    int v = (c * max + 127) / 255;
+    int back = v * 255 / max;
+    return back - c <= 1 && c - back <= 1;
+}
+
+static u8 ok4[256], ok5[256], ok6[256];
+
+static void compact_tables_init(void) {
+    for (int c = 0; c < 256; c++) {
+        ok4[c] = (u8)fits_bits(c, 15);
+        ok5[c] = (u8)fits_bits(c, 31);
+        ok6[c] = (u8)fits_bits(c, 63);
+    }
+}
+
+/* CPU half (no GL; also runs on the decode thread): pick the format and pack in place.
+ * Returns the kind (index into g_ac_switch_tex_fmt_count); *a_is_i_out for R8's alpha swizzle. */
+static int compact_pack(u8* rgba, int w, int h, int* a_is_i_out, int* opaque_out) {
+    const int n = w * h;
+    int gray = 1, a_is_i = 1, opaque = 1, a_binary = 1, f565 = 1, f5551 = 1, f4444 = 1;
+    for (int i = 0; i < n; i++) {
+        const u8* p = rgba + i * 4;
+        int r = p[0], g = p[1], b = p[2], a = p[3];
+        if (r != g || g != b) gray = 0;
+        if (a != r) a_is_i = 0;
+        if (a != 255) opaque = 0;
+        if (a != 0 && a != 255) a_binary = 0;
+        if (!ok5[r] || !ok6[g] || !ok5[b]) f565 = 0;
+        if (!ok5[r] || !ok5[g] || !ok5[b]) f5551 = 0;
+        if (!ok4[r] || !ok4[g] || !ok4[b] || !ok4[a]) f4444 = 0;
+    }
+    int kind;
+    if (gray && (a_is_i || opaque)) kind = 0;
+    else if (gray) kind = 1;
+    else if (opaque && f565) kind = 2;
+    else if (a_binary && f5551) kind = 3;
+    else if (f4444) kind = 4;
+    else kind = 5;
+
+    u16* p16 = (u16*)rgba;
+    switch (kind) {
+    case 0: /* R8: intensity; alpha = intensity (I4/I8) or 1 */
+        for (int i = 0; i < n; i++) rgba[i] = rgba[i * 4];
+        break;
+    case 1: /* RG8: intensity + alpha (IA4/IA8) */
+        for (int i = 0; i < n; i++) {
+            u8 r = rgba[i * 4], a = rgba[i * 4 + 3];
+            rgba[i * 2] = r;
+            rgba[i * 2 + 1] = a;
+        }
+        break;
+    case 2:
+        for (int i = 0; i < n; i++) {
+            const u8* p = rgba + i * 4;
+            u16 v = (u16)((((p[0] * 31 + 127) / 255) << 11) | (((p[1] * 63 + 127) / 255) << 5) | ((p[2] * 31 + 127) / 255));
+            p16[i] = v;
+        }
+        break;
+    case 3:
+        for (int i = 0; i < n; i++) {
+            const u8* p = rgba + i * 4;
+            u16 v = (u16)((((p[0] * 31 + 127) / 255) << 11) | (((p[1] * 31 + 127) / 255) << 6) |
+                          (((p[2] * 31 + 127) / 255) << 1) | (p[3] ? 1 : 0));
+            p16[i] = v;
+        }
+        break;
+    case 4:
+        for (int i = 0; i < n; i++) {
+            const u8* p = rgba + i * 4;
+            u16 v = (u16)((((p[0] * 15 + 127) / 255) << 12) | (((p[1] * 15 + 127) / 255) << 8) |
+                          (((p[2] * 15 + 127) / 255) << 4) | ((p[3] * 15 + 127) / 255));
+            p16[i] = v;
+        }
+        break;
+    default:
+        break;
+    }
+    *a_is_i_out = a_is_i;
+    *opaque_out = opaque;
+    return kind;
+}
+
+/* GL half: upload data packed by compact_pack into the bound texture */
+static void compact_upload(int kind, int a_is_i, const u8* data, int w, int h) {
+    const int n = w * h;
+    switch (kind) {
+    case 0:
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, data);
+        break;
+    case 1:
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, w, h, 0, GL_RG, GL_UNSIGNED_BYTE, data);
+        break;
+    case 2:
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB565, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, data);
+        break;
+    case 3:
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5_A1, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, data);
+        break;
+    case 4:
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, data);
+        break;
+    default:
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        break;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (kind <= 1) {
+        /* intensity in R; alpha = intensity (I4/I8), 1, or G (IA4/IA8) */
+        GLint a = kind == 1 ? GL_GREEN : a_is_i ? GL_RED : GL_ONE;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, a);
+    }
+    g_ac_switch_tex_fmt_count[kind]++;
+    g_ac_switch_tex_fmt_count[6] += (unsigned)(n * (4 - (kind == 0 ? 1 : kind == 5 ? 4 : 2)) / 1024);
+}
+
+/* Returns 1 if every texel is opaque */
+static int upload_compact_rgba(u8* rgba, int w, int h) {
+    int a_is_i, opaque;
+    int kind = compact_pack(rgba, w, h, &a_is_i, &opaque);
+    compact_upload(kind, a_is_i, rgba, w, h);
+    return opaque;
+}
+
+/* --- Background texture decoding (Switch) ---
+ * Entering an area or opening a dialog creates dozens of textures in one frame, and decoding each
+ * from GX tiles to RGBA and packing it took the main thread tens of milliseconds: the jump you
+ * feel. Each frame now decodes on the main thread only until a small time budget is used; past it,
+ * new textures are copied (source + palette) and handed to a thread on core 2, which is otherwise
+ * idle. The GL texture name exists at once and goes into the cache marked pending; draws that
+ * sample a pending texture are skipped (the object appears a frame or two later, during what is
+ * usually a fade) instead of drawing untextured. Finished jobs are uploaded at the next frame start
+ * or texture miss. */
+#define TEX_ASYNC_JOBS 64
+#define TEX_SYNC_BUDGET_US 2500
+
+typedef struct {
+    volatile int state; /* 0 free, 1 queued, 4 being decoded (worker), 2 decoded (main owns) */
+    u32 frame;          /* s_tex_frame when queued */
+    GLuint tex;
+    int w, h, mips, kind, a_is_i, opaque; /* mips: 1 always, 2 only if opaque (see the miss path) */
+    u32 fmt;
+    u8* src;
+    u8* rgba;
+    u8 palette[256][4];
+} TexAsyncJob;
+
+static TexAsyncJob s_jobs[TEX_ASYNC_JOBS];
+static SDL_sem* s_job_sem;
+static SDL_Thread* s_job_thread;
+static int s_job_next;          /* main: next slot to try */
+static int s_jobs_pending;      /* main: jobs not yet uploaded */
+static u64 s_sync_ticks;        /* main: decode time spent this frame */
+static u32 s_tex_frame;         /* main: frames seen (pc_gx_texture_frame_start) */
+unsigned g_ac_switch_tex_async; /* textures handed to the thread (for the log) */
+unsigned g_ac_switch_tex_rescued; /* jobs the main thread finished itself (thread too slow) */
+
+static void tex_job_decode(TexAsyncJob* j) {
+    decode_gc_texture(j->src, j->rgba, j->w, j->h, j->fmt, (const u8 (*)[4])j->palette);
+    j->kind = compact_pack(j->rgba, j->w, j->h, &j->a_is_i, &j->opaque);
+    free(j->src);
+    j->src = NULL;
+    __atomic_store_n(&j->state, 2, __ATOMIC_RELEASE);
+}
+
+static int tex_job_worker(void* arg) {
+    (void)arg;
+    extern u32 svcSetThreadCoreMask(u32 handle, s32 core, u32 mask);
+    svcSetThreadCoreMask(0xFFFF8000 /* CUR_THREAD_HANDLE */, 2, 1u << 2);
+    for (;;) {
+        SDL_SemWait(s_job_sem);
+        for (int i = 0; i < TEX_ASYNC_JOBS; i++) {
+            TexAsyncJob* j = &s_jobs[i];
+            int queued = 1;
+            /* claim it (the main thread may claim a job that waited too long) */
+            if (!__atomic_compare_exchange_n(&j->state, &queued, 4, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                continue;
+            tex_job_decode(j);
+        }
+    }
+    return 0;
+}
+
+/* Bytes a GX texture occupies, including the padding up to whole tiles the decoders read */
+static size_t gc_tex_bytes(int w, int h, u32 fmt) {
+    int bw, bh, bpp = gc_format_bpp(fmt);
+    switch (fmt) {
+    case GX_TF_I4: case GX_TF_C4: case GX_TF_CMPR: bw = 8; bh = 8; break;
+    case GX_TF_I8: case GX_TF_IA4: case GX_TF_C8: bw = 8; bh = 4; break;
+    default: bw = 4; bh = 4; break;
+    }
+    return (size_t)((w + bw - 1) / bw * bw) * (size_t)((h + bh - 1) / bh * bh) * bpp / 8;
+}
+
+static int tex_async_is_pending(GLuint tex) {
+    if (!s_jobs_pending || !tex) return 0;
+    for (int i = 0; i < TEX_ASYNC_JOBS; i++) {
+        if (s_jobs[i].state != 0 && s_jobs[i].tex == tex) return 1;
+    }
+    return 0;
+}
+
+static void tex_cache_clear_pending(GLuint tex) {
+    for (int i = 0; i < TEX_CACHE_SIZE; i++) {
+        if (tex_cache[i].live && tex_cache[i].gl_tex == tex) tex_cache[i].pending = 0;
+    }
+}
+
+static void tex_cache_clear_mips(GLuint tex) {
+    for (int i = 0; i < TEX_CACHE_SIZE; i++) {
+        if (tex_cache[i].live && tex_cache[i].gl_tex == tex) tex_cache[i].mips = 0;
+    }
+}
+
+/* Upload finished jobs (main thread, GL current, nothing deferred) */
+static void tex_async_collect(void) {
+    if (!s_jobs_pending) return;
+    int done = 0;
+    for (int i = 0; i < TEX_ASYNC_JOBS; i++) {
+        TexAsyncJob* j = &s_jobs[i];
+        if (__atomic_load_n(&j->state, __ATOMIC_ACQUIRE) != 2) continue;
+        if (!done) pc_gx_draw_pending();
+        glBindTexture(GL_TEXTURE_2D, j->tex);
+        compact_upload(j->kind, j->a_is_i, j->rgba, j->w, j->h);
+        if (j->mips == 1 || (j->mips == 2 && j->opaque)) {
+            glGenerateMipmap(GL_TEXTURE_2D);
+        } else if (j->mips == 2) {
+            /* clamped with transparency: no mip chain after all (see the miss path) */
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            tex_cache_clear_mips(j->tex);
+        }
+        free(j->rgba);
+        j->rgba = NULL;
+        tex_cache_clear_pending(j->tex);
+        j->state = 0;
+        s_jobs_pending--;
+        done++;
+    }
+    if (done) {
+        pc_profiler_add_count_texture_bind();
+        pc_gx_texture_bind_cache_invalidate();
+        DIRTY(PC_GX_DIRTY_TEXTURES); /* re-evaluate which draws may sample */
+    }
+}
+
+/* Main thread, once per frame. A texture may be missing for at most one frame: anything queued
+ * before this frame and not finished is finished now, by this thread if the decode thread has not
+ * started it, otherwise by waiting for it (it is mid-decode, a few ms at most). */
+void pc_gx_texture_frame_start(void) {
+    s_sync_ticks = 0;
+    s_tex_frame++;
+    if (s_jobs_pending) {
+        for (int i = 0; i < TEX_ASYNC_JOBS; i++) {
+            TexAsyncJob* j = &s_jobs[i];
+            int st = __atomic_load_n(&j->state, __ATOMIC_ACQUIRE);
+            if ((st != 1 && st != 4) || j->frame == s_tex_frame) continue;
+            int queued = 1;
+            if (__atomic_compare_exchange_n(&j->state, &queued, 4, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                tex_job_decode(j);
+                g_ac_switch_tex_rescued++;
+            } else {
+                extern void svcSleepThread(s64 nano);
+                u64 t0 = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+                while (__atomic_load_n(&j->state, __ATOMIC_ACQUIRE) == 4) {
+                    if (SDL_GetPerformanceCounter() - t0 > freq / 2) {
+                        printf("[TEX] decode thread stuck on a %dx%d texture for 500 ms\n", j->w, j->h);
+                        break;
+                    }
+                    svcSleepThread(100000); /* 0.1 ms */
+                }
+            }
+        }
+    }
+    tex_async_collect();
+}
+
+int pc_gx_texture_jobs_pending(void) { return s_jobs_pending; }
+
+/* Any texture bound on a TEV/indirect stage still decoding? (draws are skipped while so) */
+int pc_gx_texture_pending(GLuint tex) {
+    return tex_async_is_pending(tex);
+}
+
+/* Hand a texture to the decode thread when this frame's main-thread budget is spent.
+ * Returns 1 if queued (tex has no storage yet). */
+static int tex_async_try(GLuint tex, const void* image_ptr, int w, int h, u32 fmt,
+                         const u8 palette[256][4], int mips) {
+    u64 budget = SDL_GetPerformanceFrequency() / 1000000 * TEX_SYNC_BUDGET_US;
+    if (s_sync_ticks < budget) return 0;
+    static int s_job_failed;
+    if (!s_job_thread && !s_job_failed) {
+        s_job_sem = SDL_CreateSemaphore(0);
+        if (s_job_sem) s_job_thread = SDL_CreateThread(tex_job_worker, "TexDecode", NULL);
+        if (s_job_thread) printf("[TEX] decode thread started on core 2\n");
+        else { printf("[TEX] decode thread failed; decoding inline\n"); s_job_failed = 1; }
+    }
+    if (!s_job_thread) return 0;
+    int slot = -1;
+    for (int k = 0; k < TEX_ASYNC_JOBS; k++) {
+        int i = (s_job_next + k) % TEX_ASYNC_JOBS;
+        if (s_jobs[i].state == 0) { slot = i; break; }
+    }
+    if (slot < 0) return 0;
+    TexAsyncJob* j = &s_jobs[slot];
+    size_t bytes = gc_tex_bytes(w, h, fmt);
+    j->src = (u8*)malloc(bytes);
+    j->rgba = (u8*)malloc((size_t)w * h * 4);
+    if (!j->src || !j->rgba) {
+        free(j->src); free(j->rgba); j->src = j->rgba = NULL;
+        return 0;
+    }
+    memcpy(j->src, image_ptr, bytes);
+    memcpy(j->palette, palette, sizeof(j->palette));
+    j->tex = tex; j->w = w; j->h = h; j->fmt = fmt; j->mips = mips; j->frame = s_tex_frame;
+    s_job_next = slot + 1;
+    s_jobs_pending++;
+    g_ac_switch_tex_async++;
+    __atomic_store_n(&j->state, 1, __ATOMIC_RELEASE);
+    SDL_SemPost(s_job_sem);
+    return 1;
+}
+#endif
+
 static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     pc_gx_flush_if_begin_complete();
 
@@ -747,7 +1172,7 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
         }
     }
 
-#ifdef PC_ENHANCEMENTS
+#ifdef PC_GX_EFB_CAPTURE
     /* EFB capture bypass: use full-res FBO texture instead of re-decoding */
     {
 #if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
@@ -819,7 +1244,8 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
         if (cached->min_filter != filter_mode) {
             GLenum gl_filter = filter_mode ? GL_LINEAR : GL_NEAREST;
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                            cached->external ? pc_texture_pack_min_filter(filter_mode) : gl_filter);
+                            cached->external ? pc_texture_pack_min_filter(filter_mode)
+                                             : pc_gx_gl_min_filter(filter_mode, cached->mips));
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter);
             cached->min_filter = filter_mode;
         }
@@ -840,6 +1266,9 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     /* cache miss */
     tex_cache_misses++;
     pc_gx_draw_pending();
+#ifdef TARGET_SWITCH
+    tex_async_collect(); /* finished ones become drawable mid-frame */
+#endif
 
     /* try texture pack replacement before decoding */
     if (pc_texture_pack_active()) {
@@ -912,6 +1341,32 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     pc_profiler_add_count_texture_bind();
     pc_gx_texture_bind_cache_invalidate();
 
+    int mips = 0;
+#ifdef TARGET_SWITCH
+    {
+        extern unsigned g_ac_switch_tex_creates; /* hitch diagnostics (switch_glue.c) */
+        g_ac_switch_tex_creates++;
+    }
+    /* Mip chain for textures that get minified: tiled ones (ground, walls, trees: repeat/mirror
+     * wrap) and ones the game itself mipmaps. Without mips a distant tiled surface reads texels
+     * scattered over the whole texture for every pixel, which on the Switch's shared memory bus is
+     * the most expensive thing a draw can do. Clamped UI/HUD textures (drawn ~1:1) keep their look. */
+#if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
+    int game_mips = o->mipmap != 0;
+#else
+    int game_mips = o[TEXOBJ_MIPMAP] != 0;
+#endif
+    /* Clamped textures too (characters, signs, fences, furniture), but only fully opaque ones
+     * (mips = 2: decided once the texels are known). Drawn small in the distance they thrash the
+     * texture cache just the same, and anything drawn at about its own size (HUD, text) still reads
+     * level 0. Cut-out textures are left alone: averaged-down alpha in the smaller levels can fail the
+     * alpha test and eat away (or erase) the shape the game draws with it. */
+    if (filter_mode && width >= 16 && height >= 16)
+        mips = (game_mips || wrap_s != 0 || wrap_t != 0) ? 1 : 2;
+    int queued = 0;
+    u64 miss_t0 = SDL_GetPerformanceCounter();
+#endif
+
     if (image_ptr && width > 0 && height > 0 && width <= 1024 && height <= 1024) {
         u8* rgba = (u8*)malloc(width * height * 4);
         if (rgba) {
@@ -935,9 +1390,20 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
                 build_palette(NULL, 0, 0, palette, 0);
             }
 
+#ifdef TARGET_SWITCH
+            if (tex_async_try(tex, image_ptr, width, height, format,
+                              (const u8 (*)[4])palette, mips)) {
+                queued = 1;
+            } else {
+                decode_gc_texture(image_ptr, rgba, width, height, format, palette);
+                int opaque = upload_compact_rgba(rgba, width, height);
+                if (mips == 2 && !opaque) mips = 0;
+            }
+#else
             decode_gc_texture(image_ptr, rgba, width, height, format, palette);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
                          GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+#endif
             PC_GL_CHECK("glTexImage2D");
             free(rgba);
         } else {
@@ -949,9 +1415,15 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
     }
 
+#ifdef TARGET_SWITCH
+    if (mips) {
+        if (!queued) glGenerateMipmap(GL_TEXTURE_2D); /* queued: after the upload */
+    }
+    if (!queued) s_sync_ticks += SDL_GetPerformanceCounter() - miss_t0;
+#endif
     {
         GLenum gl_filter = filter_mode ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, pc_gx_gl_min_filter(filter_mode, mips));
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter);
     }
 
@@ -974,6 +1446,10 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     entry->wrap_s = wrap_s;
     entry->wrap_t = wrap_t;
     entry->min_filter = filter_mode;
+    entry->mips = (u8)(mips != 0); /* a queued "if opaque" (2) is settled when it is uploaded */
+#ifdef TARGET_SWITCH
+    entry->pending = (u8)queued;
+#endif
 
 #if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
     o->gl_tex = tex;

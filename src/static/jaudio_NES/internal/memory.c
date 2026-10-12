@@ -1427,11 +1427,20 @@ void __ExchangeWave(s32 a, s32 b) {
     if (pWaveTable->sample) {
         pWaveTable->_08 = (s32)wave_header[b].entries[0].size;
         pWaveTable->medium = wave_header[b].entries[0].medium;
+#if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
+        extern uintptr_t pc_audio_entry_addr(ArcHeader* header, s32 idx);
+        pWaveTable->_04 = (u8*)pc_audio_entry_addr(&wave_header[b], 0);
+#else
         pWaveTable->_04 = (u8*)wave_header[b].entries[0].addr;
+#endif
         switch (a) {
             case 1: {
                 pWaveTable->_04 = alloc;
+#if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
+                pWaveTable->sample = (u8*)pc_audio_entry_addr(&wave_header[b], 0);
+#else
                 pWaveTable->sample = (u8*)wave_header[b].entries[0].addr;
+#endif
             } break;
             case 0:
             default:

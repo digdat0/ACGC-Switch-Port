@@ -27,7 +27,7 @@ static s64 gc_epoch_offset_ticks = 0; /* Ticks from GC epoch to program start */
 /* GC epoch: Jan 1, 2000 (946684800 seconds after Unix epoch) */
 #define GC_UNIX_EPOCH_DIFF 946684800LL
 
-#ifdef TARGET_ANDROID
+#if defined(TARGET_ANDROID) && !defined(TARGET_SWITCH)
 /* CLOCK_BOOTTIME keeps counting while the device sleeps, so the in-game
  * clock stays in sync with the wall clock after the screen was off. */
 static u64 pc_os_counter(void) {
@@ -264,6 +264,42 @@ void OSInit(void) {
 #ifdef _WIN32
         arena_memory = (u8*)VirtualAlloc(NULL,
             PC_MAIN_MEMORY_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#elif defined(TARGET_SWITCH)
+        /* Switch: no mmap. Pointer recovery (pc_gbi_ptr.h) needs the arena's upper 32 address
+         * bits constant from start to end, and its low 32 bits well above small integers
+         * (an arena starting at lo32 ~0 made junk values like 0x7003a "arena pointers" and
+         * crashed emu64). Carve [hi:0x10000000 ...] out of an oversized heap block (the
+         * libnx heap is already mapped, so the slack costs no physical memory). */
+        {
+            void* rejected[8];
+            int n = 0;
+            const uintptr_t lo_min = 0x10000000u;
+            size_t raw_size = 2 * (size_t)PC_MAIN_MEMORY_SIZE + lo_min;
+            u8* raw = (u8*)malloc(raw_size);
+            arena_memory = NULL;
+            if (raw) {
+                uintptr_t s = ((uintptr_t)raw + 0xFFF) & ~(uintptr_t)0xFFF;
+                uintptr_t lo = s & 0xFFFFFFFFu;
+                if (lo < lo_min) {
+                    s = (s & ~(uintptr_t)0xFFFFFFFFu) | lo_min;
+                } else if (lo + PC_MAIN_MEMORY_SIZE > 0xFFFFFFFFu) {
+                    s = (((s >> 32) + 1) << 32) | lo_min;
+                }
+                if (s + PC_MAIN_MEMORY_SIZE <= (uintptr_t)raw + raw_size) arena_memory = (u8*)s;
+                else free(raw);
+            }
+            while (!arena_memory && n < 8) {
+                u8* p = (u8*)aligned_alloc(0x1000, PC_MAIN_MEMORY_SIZE);
+                if (!p) break;
+                if (((uintptr_t)p >> 32) == (((uintptr_t)p + PC_MAIN_MEMORY_SIZE - 1) >> 32)) {
+                    arena_memory = p;
+                    break;
+                }
+                rejected[n++] = p;
+            }
+            while (n > 0) free(rejected[--n]);
+            fprintf(stderr, "[PC] arena at %p\n", (void*)arena_memory);
+        }
 #else
         /* Prefer an arena below 4 GiB (but above the N64 segment range): the decomp
          * still stores some arena pointers in 32-bit fields, which then stay valid.

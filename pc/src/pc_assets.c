@@ -29909,6 +29909,12 @@ int pc_assets_init(void) {
         pc_load_asset(s_assets[i].path, s_assets[i].dest, s_assets[i].size,
                       s_assets[i].rom_off, s_assets[i].rom_src, s_assets[i].swap);
         loaded++;
+#ifdef TARGET_SWITCH
+        if (total >= 50 && i % (total / 50) == 0) { /* loading screen progress: 65% .. 92% */
+            extern void ac_switch_loading(const char*, float);
+            ac_switch_loading("LOADING GAME DATA", 0.65f + 0.27f * (float)i / (float)total);
+        }
+#endif
     }
 
     /* Load static arrays via per-file init functions */

@@ -21,6 +21,22 @@ extern "C" {
 extern uintptr_t pc_image_base;
 extern u8* arena_memory;
 
+#ifdef TARGET_SWITCH
+/* Switch: exact ranges. A truncated value belongs to a region when its distance from the region's
+ * low 32 bits (mod 2^32) is less than the region's size: also right when the image (loaded at a
+ * random address) or the arena straddles a 4 GiB boundary, and never matches outside them. */
+extern uintptr_t pc_image_end;
+static inline uintptr_t pc_gbi_recover_ptr(unsigned int truncated) {
+    uintptr_t arena_base = (uintptr_t)arena_memory;
+    unsigned int d;
+    if (truncated == 0) return 0;
+    d = truncated - (unsigned int)arena_base;
+    if (arena_base && d < 48u * 1024u * 1024u) return arena_base + d;
+    d = truncated - (unsigned int)pc_image_base;
+    if (pc_image_base && d < (unsigned int)(pc_image_end - pc_image_base)) return pc_image_base + d;
+    return (uintptr_t)truncated; /* segment address or small offset */
+}
+#else
 static inline uintptr_t pc_gbi_recover_ptr(unsigned int truncated) {
     if (truncated == 0) return 0;
 
@@ -47,6 +63,7 @@ static inline uintptr_t pc_gbi_recover_ptr(unsigned int truncated) {
     /* Unknown region — return as-is (may be a segment address or small offset) */
     return (uintptr_t)truncated;
 }
+#endif
 
 /* Truncate a pointer for storage in a GBI w1 field */
 #define GBI_PTR_TRUNC(p) ((unsigned int)(uintptr_t)(p))

@@ -73,14 +73,90 @@ static void pc_gx_update_aspect(void) {
 
 #endif
 
-#ifdef PC_ENHANCEMENTS
+#ifdef PC_GX_EFB_CAPTURE
 /* EFB capture: keep full-res GL textures from GXCopyTex instead of downsampling to 640x480 */
 #define MAX_EFB_CAPTURES 4
 static struct {
     uintptr_t dest_ptr;
     GLuint gl_tex;
+#ifdef TARGET_SWITCH
+    int w, h;     /* texture size in render pixels */
+    u32 stamp[4]; /* written over the first 16 bytes of dest; a lookup needs it intact */
+#endif
 } s_efb_captures[MAX_EFB_CAPTURES];
 static int s_efb_capture_count = 0;
+
+#ifdef TARGET_SWITCH
+static GLuint s_efb_fbo;
+static u32 s_efb_serial;
+unsigned g_ac_switch_efb_copies; /* for the log */
+
+/* GXCopyTex on the GPU: blit the render-target region into a texture kept per destination
+ * buffer (flipped to GX's top-down rows) and stamp the buffer so the texture load that follows
+ * picks it up. Replaces glReadPixels, which drained the whole GPU pipeline and then converted
+ * up to 2M pixels on the CPU on every menu open and scene wipe. The stamp makes a later reuse
+ * of that memory for an ordinary texture fall back to normal decoding. */
+static void pc_gx_efb_copy_gpu(uintptr_t dest, int x, int y, int w, int h) {
+    int i;
+    for (i = 0; i < s_efb_capture_count; i++) {
+        if (s_efb_captures[i].dest_ptr == dest) break;
+    }
+    if (i == s_efb_capture_count) {
+        if (s_efb_capture_count >= MAX_EFB_CAPTURES) {
+            if (s_efb_captures[0].gl_tex)
+                glDeleteTextures(1, &s_efb_captures[0].gl_tex);
+            memmove(&s_efb_captures[0], &s_efb_captures[1],
+                    (MAX_EFB_CAPTURES - 1) * sizeof(s_efb_captures[0]));
+            s_efb_capture_count = MAX_EFB_CAPTURES - 1;
+        }
+        i = s_efb_capture_count++;
+        memset(&s_efb_captures[i], 0, sizeof(s_efb_captures[i]));
+        s_efb_captures[i].dest_ptr = dest;
+    }
+
+    if (!s_efb_captures[i].gl_tex || s_efb_captures[i].w != w || s_efb_captures[i].h != h) {
+        if (s_efb_captures[i].gl_tex)
+            glDeleteTextures(1, &s_efb_captures[i].gl_tex);
+        glGenTextures(1, &s_efb_captures[i].gl_tex);
+        glBindTexture(GL_TEXTURE_2D, s_efb_captures[i].gl_tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE); /* RGB565 has no alpha */
+        glBindTexture(GL_TEXTURE_2D, 0);
+        pc_profiler_add_count_texture_bind();
+        pc_gx_texture_bind_cache_invalidate();
+        DIRTY(PC_GX_DIRTY_TEXTURES);
+        s_efb_captures[i].w = w;
+        s_efb_captures[i].h = h;
+    }
+
+    GLint rt = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &rt);
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor) glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (!s_efb_fbo) glGenFramebuffers(1, &s_efb_fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_efb_fbo);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           s_efb_captures[i].gl_tex, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rt);
+    glBlitFramebuffer(x, y, x + w, y + h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)rt);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    DIRTY(PC_GX_DIRTY_COLOR_MASK);
+
+    u32* st = s_efb_captures[i].stamp;
+    st[0] = 0x41434546u; /* "ACEF" */
+    st[1] = ++s_efb_serial;
+    st[2] = (u32)w;
+    st[3] = (u32)h;
+    memcpy((void*)dest, st, sizeof(s_efb_captures[i].stamp));
+    g_ac_switch_efb_copies++;
+}
+#endif
 
 void pc_gx_efb_capture_store(uintptr_t dest_ptr, GLuint gl_tex) {
     for (int i = 0; i < s_efb_capture_count; i++) {
@@ -105,8 +181,14 @@ void pc_gx_efb_capture_store(uintptr_t dest_ptr, GLuint gl_tex) {
 
 GLuint pc_gx_efb_capture_find(uintptr_t data_ptr) {
     for (int i = 0; i < s_efb_capture_count; i++) {
-        if (s_efb_captures[i].dest_ptr == data_ptr)
+        if (s_efb_captures[i].dest_ptr == data_ptr) {
+#ifdef TARGET_SWITCH
+            if (memcmp((const void*)data_ptr, s_efb_captures[i].stamp,
+                       sizeof(s_efb_captures[i].stamp)) != 0)
+                return 0; /* memory since reused for something else */
+#endif
             return s_efb_captures[i].gl_tex;
+        }
     }
     return 0;
 }
@@ -251,6 +333,116 @@ static void pc_gx_buffer_data_profiled(GLenum target, GLsizeiptr size, const voi
     pc_profiler_add_count_buffer_upload((size_t)size);
 }
 
+#ifdef TARGET_SWITCH
+/* Vertex ring (Switch). glBufferData per draw makes Mesa replace the buffer storage, and freeing a
+ * nouveau bo whose fence was already flushed (any buffer the previous frame drew from) blocks the
+ * CPU until the GPU has finished that frame (libdrm_nouveau nouveau_bo_del -> nvFenceWait), so the
+ * CPU and the GPU never work at the same time (diagnosed in SwitchWaker's SWITCH_PERF_STUDY for the
+ * same switch-mesa 20.1). Instead: one 8 MiB buffer written front to back through unsynchronised
+ * maps; draws address their vertices with a base vertex. A fence per quarter guards reuse after a
+ * wrap (a frame streams well under 1 MiB, so the waits only matter if the GPU is frames behind). */
+GL_APICALL void GL_APIENTRY glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void* indices,
+                                                     GLint basevertex);
+#define PC_GX_RING_BYTES (8u << 20)
+#define PC_GX_RING_SEGS 4
+#define PC_GX_RING_SEG_BYTES (PC_GX_RING_BYTES / PC_GX_RING_SEGS)
+static GLsync s_ring_fence[PC_GX_RING_SEGS];
+static size_t s_ring_pos;
+static int s_ring_seg;
+
+static void pc_gx_ring_enter_seg(int seg) {
+    if (seg == s_ring_seg) return;
+    /* fence the segment being left: every draw that reads it has been issued */
+    if (s_ring_fence[s_ring_seg]) glDeleteSync(s_ring_fence[s_ring_seg]);
+    s_ring_fence[s_ring_seg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    s_ring_seg = seg;
+    if (s_ring_fence[seg]) {
+        glClientWaitSync(s_ring_fence[seg], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        glDeleteSync(s_ring_fence[seg]);
+        s_ring_fence[seg] = 0;
+    }
+}
+
+/* Uploads count vertices to the ring (GL_ARRAY_BUFFER must be g_gx.vbo); returns their base vertex */
+static GLint pc_gx_ring_upload(const PCGXVertex* v, int count) {
+    Uint64 t = pc_profiler_begin_timer();
+    const size_t stride = sizeof(PCGXVertex);
+    const size_t bytes = (size_t)count * stride;
+    size_t pos = (s_ring_pos + stride - 1) / stride * stride;
+    if (pos + bytes > PC_GX_RING_BYTES) pos = 0;
+    for (size_t s = pos / PC_GX_RING_SEG_BYTES; s <= (pos + bytes - 1) / PC_GX_RING_SEG_BYTES; s++)
+        pc_gx_ring_enter_seg((int)s);
+    void* dst = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)pos, (GLsizeiptr)bytes,
+                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+    if (dst) {
+        memcpy(dst, v, bytes);
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    } else {
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)pos, (GLsizeiptr)bytes, v);
+    }
+    s_ring_pos = pos + bytes;
+    pc_profiler_add_time(PC_PROF_TIMER_BUFFER_UPLOAD, t);
+    pc_profiler_add_count_buffer_upload(bytes);
+    return (GLint)(pos / stride);
+}
+#endif
+
+#ifdef TARGET_SWITCH
+static int s_draw_tex_pending;        /* current state samples a texture still being decoded */
+unsigned g_ac_switch_draws_skipped;   /* draws skipped for that (for the log) */
+#endif
+
+/* Upload the run's vertices and draw them: GL_TRIANGLES from quads through the static quad index
+ * buffer, or gl_prim as is. GPU-timed on sampled frames (Switch). */
+static void pc_gx_upload_and_draw(int quads, GLenum gl_prim, int count) {
+#ifdef TARGET_SWITCH
+    extern void ac_switch_gpu_draw_begin(void);
+    extern void ac_switch_gpu_draw_end(int variant_id, int verts, int tex_w, int tex_h, int blend);
+    extern int pc_gx_tev_current_id(void);
+    if (s_draw_tex_pending) {
+        g_ac_switch_draws_skipped++;
+        return;
+    }
+    GLint base = pc_gx_ring_upload(g_gx.vertex_buffer, count);
+    Uint64 draw_start = pc_profiler_begin_timer();
+    ac_switch_gpu_draw_begin();
+    if (quads) {
+        int num_indices = (count / 4) * 6;
+        glDrawElementsBaseVertex(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, 0, base);
+        pc_profiler_add_count_draw(count, num_indices);
+    } else {
+        glDrawArrays(gl_prim, base, count);
+        pc_profiler_add_count_draw(count, 0);
+    }
+    ac_switch_gpu_draw_end(pc_gx_tev_current_id(), count, g_gx.tex_obj_w[0], g_gx.tex_obj_h[0], (int)g_gx.blend_mode);
+    {
+        /* Mesa queues GPU commands in a 512 KB buffer and hands it to the GPU only when it fills or
+         * the frame is presented; a whole frame of this game fits, so the GPU sat idle while the CPU
+         * built the frame (5-7 ms) and only then started: CPU + GPU had to fit in 16.7 ms instead of
+         * overlapping. Submitting every 24 draws lets the GPU work while the CPU is still going. */
+        static int s_draws_since_flush;
+        if (++s_draws_since_flush >= 24) {
+            s_draws_since_flush = 0;
+            glFlush();
+        }
+    }
+#else
+    pc_gx_buffer_data_profiled(GL_ARRAY_BUFFER, count * sizeof(PCGXVertex), g_gx.vertex_buffer, GL_STREAM_DRAW);
+    Uint64 draw_start = pc_profiler_begin_timer();
+    if (quads) {
+        int num_indices = (count / 4) * 6;
+        glDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, 0);
+        pc_profiler_add_count_draw(count, num_indices);
+    } else {
+        glDrawArrays(gl_prim, 0, count);
+        pc_profiler_add_count_draw(count, 0);
+    }
+#endif
+    PC_GL_CHECK("glDraw");
+    pc_gx_draw_call_count++;
+    pc_profiler_add_time(PC_PROF_TIMER_DRAW_SUBMIT, draw_start);
+}
+
 /* Commit pending vertex + flush batch to GL. Used by GXBegin/GXEnd/GXCopyDisp/etc. */
 static void pc_gx_commit_pending_and_flush(void) {
     if (!g_gx.in_begin) return;
@@ -347,7 +539,11 @@ void pc_gx_init(void) {
     /* VAO setup: attrib pointers persist since PCGXVertex layout and VBO ID never change */
     glBindVertexArray(g_gx.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
+#ifdef TARGET_SWITCH
+    glBufferData(GL_ARRAY_BUFFER, PC_GX_RING_BYTES, NULL, GL_STREAM_DRAW);
+#else
     glBufferData(GL_ARRAY_BUFFER, PC_GX_MAX_VERTS * sizeof(PCGXVertex), NULL, GL_STREAM_DRAW);
+#endif
     {
         size_t stride = sizeof(PCGXVertex);
         glEnableVertexAttribArray(0);
@@ -389,7 +585,21 @@ void pc_gx_begin_frame(void) {
     pc_emu64_frame_cull_rejected = 0;
     pc_gx_draw_call_count = 0;
     g_pc_widescreen_stretch = 0;
+#ifdef TARGET_SWITCH
+    /* diagnostics: where does begin_frame's time go (switch_glue.c prints the averages) */
+    extern void ac_switch_stat(int id, Uint64 start);
+    Uint64 sw_t0 = SDL_GetPerformanceCounter();
     pc_gx_draw_pending();
+    ac_switch_stat(0, sw_t0);
+    {
+        /* bind the offscreen target and pick this frame's resolution (sets g_pc_window_w/h) */
+        extern void ac_switch_rt_begin_frame(void);
+        ac_switch_rt_begin_frame();
+    }
+    pc_gx_texture_frame_start();
+#else
+    pc_gx_draw_pending();
+#endif
     /* glClear respects write masks — must enable all before clearing */
     glDepthMask(GL_TRUE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -405,7 +615,19 @@ void pc_gx_begin_frame(void) {
 #endif
     glClearDepth(g_gx.clear_depth);
     glClearColor(g_gx.clear_color[0], g_gx.clear_color[1], g_gx.clear_color[2], g_gx.clear_color[3]);
+#ifdef TARGET_SWITCH
+    sw_t0 = SDL_GetPerformanceCounter();
+    /* The offscreen target is 1920x1080 but only the bottom-left render size is used: an unscissored
+     * clear wrote all of it, colour + depth (~16 MB, nouveau has no fast clear here) every frame,
+     * 4-5x more than needed at 480-540p, from the GPU's scarcest resource (memory bandwidth). */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, g_pc_window_w + 2, g_pc_window_h + 2); /* +2: the scaling blit's filter edge */
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    ac_switch_stat(1, sw_t0);
+#else
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+#endif
     pc_profiler_add_time(PC_PROF_TIMER_GX_BEGIN, prof_start);
 }
 
@@ -428,7 +650,7 @@ void pc_gx_restore_after_nes(void) {
 void pc_gx_shutdown(void) {
     pc_gx_tev_shutdown();
     pc_gx_texture_shutdown();
-#ifdef PC_ENHANCEMENTS
+#ifdef PC_GX_EFB_CAPTURE
     pc_gx_efb_capture_cleanup();
 #endif
 
@@ -706,21 +928,7 @@ void pc_gx_draw_pending(void) {
 
     glBindVertexArray(g_gx.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
-    pc_gx_buffer_data_profiled(GL_ARRAY_BUFFER, count * sizeof(PCGXVertex), g_gx.vertex_buffer, GL_STREAM_DRAW);
-
-    Uint64 draw_start = pc_profiler_begin_timer();
-    if (g_gx.pending_prim == GX_QUADS) {
-        int num_indices = (count / 4) * 6;
-        glDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, 0);
-        pc_profiler_add_count_draw(count, num_indices);
-        PC_GL_CHECK("glDrawElements");
-    } else {
-        glDrawArrays(GL_TRIANGLES, 0, count);
-        pc_profiler_add_count_draw(count, 0);
-        PC_GL_CHECK("glDrawArrays");
-    }
-    pc_gx_draw_call_count++;
-    pc_profiler_add_time(PC_PROF_TIMER_DRAW_SUBMIT, draw_start);
+    pc_gx_upload_and_draw(g_gx.pending_prim == GX_QUADS, GL_TRIANGLES, count);
 
     /* Shift verts committed after the run down to the buffer start */
     int extra = g_gx.current_vertex_idx - count;
@@ -979,6 +1187,22 @@ void pc_gx_flush_vertices(void) {
             }
         }
 
+#ifdef TARGET_SWITCH
+        /* A texture still decoding on the worker thread has no storage yet: skip the draws that
+         * sample it (see pc_gx_texture.c) rather than draw them black */
+        if (dirty & (PC_GX_DIRTY_TEXTURES | PC_GX_DIRTY_TEV_STAGES | PC_GX_DIRTY_INDIRECT)) {
+            s_draw_tex_pending = 0;
+            for (int s = 0; s < g_gx.num_tev_stages && s < PC_GX_MAX_TEV_STAGES; s++) {
+                int m = g_gx.tev_stages[s].tex_map;
+                if (m >= 0 && m < 8 && pc_gx_texture_pending(g_gx.gl_textures[m])) s_draw_tex_pending = 1;
+            }
+            for (int i = 0; i < g_gx.num_ind_stages && i < 4; i++) {
+                int m = g_gx.ind_order[i].tex_map;
+                if (m >= 0 && m < 8 && pc_gx_texture_pending(g_gx.gl_textures[m])) s_draw_tex_pending = 1;
+            }
+        }
+#endif
+
         if (dirty & PC_GX_DIRTY_INDIRECT) {
             loc = UL(num_ind_stages); if (loc >= 0) glUniform1i(loc, g_gx.num_ind_stages);
             for (int i = 0; i < g_gx.num_ind_stages && i < 4; i++) {
@@ -1150,22 +1374,7 @@ void pc_gx_flush_vertices(void) {
         return;
     }
 
-    pc_gx_buffer_data_profiled(GL_ARRAY_BUFFER, count * sizeof(PCGXVertex), g_gx.vertex_buffer, GL_STREAM_DRAW);
-
-    Uint64 draw_start = pc_profiler_begin_timer();
-    if (prim == GX_QUADS) {
-        int num_quads = count / 4;
-        int num_indices = num_quads * 6;
-        glDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, 0);
-        pc_profiler_add_count_draw(count, num_indices);
-        PC_GL_CHECK("glDrawElements");
-    } else {
-        glDrawArrays(gl_prim, 0, count);
-        pc_profiler_add_count_draw(count, 0);
-        PC_GL_CHECK("glDrawArrays");
-    }
-    pc_gx_draw_call_count++;
-    pc_profiler_add_time(PC_PROF_TIMER_DRAW_SUBMIT, draw_start);
+    pc_gx_upload_and_draw(prim == GX_QUADS, gl_prim, count);
 
     g_gx.current_vertex_idx = 0;
     pc_profiler_add_time(PC_PROF_TIMER_GX_FLUSH, flush_start);
@@ -2071,6 +2280,15 @@ static void pc_gx_copy_tex_execute_impl(void* dest, GXBool clear) {
 
     int gl_y = g_pc_window_h - (read_top + read_ht);
     if (gl_y < 0) return;
+
+#ifdef TARGET_SWITCH
+    /* Only RGB565 copies were ever converted (the screen captures for wipes and menus); the
+     * read-back for any other format produced nothing, so it is skipped outright. */
+    if (g_gx.tex_copy_fmt == 0x4 && (size_t)out_wd * out_ht * 2 >= 16)
+        pc_gx_efb_copy_gpu((uintptr_t)dest, read_left, gl_y, read_wd, read_ht);
+    (void)clear;
+    return;
+#endif
 
     size_t rgba_size = (size_t)read_wd * (size_t)read_ht * 4;
     u8* rgba = (u8*)malloc(rgba_size);

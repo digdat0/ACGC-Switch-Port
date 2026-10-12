@@ -670,7 +670,12 @@ static void Na_MelodyStart(u16 voice, s16 subTrack, const u8* pData) {
     ArcHeader* seq_header = AG.seq_header;
     size_t seq_size = melody_seq_size[voice];
     int medium = seq_header->entries[seq_idx].medium;
+#if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
+    extern uintptr_t pc_audio_entry_addr(ArcHeader* header, s32 idx);
+    src = (u8*)pc_audio_entry_addr(seq_header, seq_idx) + melody_seq_offset[voice];
+#else
     src = (u8*)seq_header->entries[seq_idx].addr + melody_seq_offset[voice];
+#endif
     // clang-format off
     Nas_FastCopy(
         src,        /* Voice melody data is broken up in single sequence */

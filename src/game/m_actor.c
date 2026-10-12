@@ -18,6 +18,7 @@
 #include "m_npc.h"
 #include "m_malloc.h"
 #include "m_common_data.h"
+#include "ac_structure.h"
 #ifdef TARGET_PC
 #include "pc_platform.h"
 #endif
@@ -673,6 +674,17 @@ static int Actor_malloc_actor_class(ACTOR** actor_pp, ACTOR_PROFILE* profile, AC
 #ifdef TARGET_PC
             if (Common_Get(clip).structure_clip == NULL) {
                 *actor_pp = (ACTOR*)zelda_malloc(profile->class_size);
+                break;
+            }
+            if (profile->class_size > aSTR_PC_ACTOR_SLOT_SIZE) {
+                /* would overrun its slot into the next structure (see ac_structure.h) */
+                static int s_reported;
+                if (!s_reported) {
+                    s_reported = 1;
+                    printf("[PC] structure actor 0x%04X needs %u bytes, slots hold %u: not created\n", (unsigned)id,
+                           (unsigned)profile->class_size, (unsigned)aSTR_PC_ACTOR_SLOT_SIZE);
+                }
+                *actor_pp = NULL;
                 break;
             }
 #endif

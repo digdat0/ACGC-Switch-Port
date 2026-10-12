@@ -549,9 +549,55 @@ static void Game_play_move_fbdemo_not_move(GAME* game) {
     fbdemo_fade_move(&play->color_fade, game_GameFrame);
 }
 
+#ifdef TARGET_SWITCH
+/* Diagnostic for invisible obstacles: switch_glue.c sets this on ZL + ZR + left-stick click; the
+ * ground items (FG), the ground collision and hole number of the 5x5 squares around the player go
+ * to stdout.log, the player's own square in [brackets] */
+int g_ac_switch_dump_ground;
+
+static void ac_switch_dump_ground(GAME_PLAY* play) {
+    ACTOR* player = GET_PLAYER_ACTOR_ACTOR(play);
+    if (player == NULL) return;
+    xyz_t p = player->world.position;
+    int ux = 0, uz = 0, bx = 0, bz = 0;
+    mFI_Wpos2UtNum(&ux, &uz, p);
+    mFI_Wpos2BlockNum(&bx, &bz, p);
+    printf("[AC/Switch] ground around the player at (%.0f, %.0f, %.0f), unit (%d,%d), acre (%d,%d), "
+           "facing %d; rows north to south:\n", p.x, p.y, p.z, ux, uz, bx, bz, (int)player->world.angle.y);
+    for (int dz = -2; dz <= 2; dz++) {
+        char line[512];
+        int n = 0;
+        for (int dx = -2; dx <= 2; dx++) {
+            xyz_t w = p;
+            w.x += dx * mFI_UT_WORLDSIZE_X_F;
+            w.z += dz * mFI_UT_WORLDSIZE_Z_F;
+            mActor_name_t* fg = mFI_GetUnitFG(w);
+            mCoBG_Collision_u* col = mFI_GetUnitCol(w);
+            int hole = mCoBG_GetHoleNumber(w);
+            n += snprintf(line + n, sizeof(line) - n, "%sfg %04X c%02u/%02u%02u%02u%02u a%02u%s h%-2d%s ",
+                          (dx == 0 && dz == 0) ? "[" : " ", fg ? (unsigned)*fg : 0xFFFFu,
+                          col ? (unsigned)col->data.center : 99u, col ? (unsigned)col->data.top_left : 99u,
+                          col ? (unsigned)col->data.top_right : 99u, col ? (unsigned)col->data.bot_left : 99u,
+                          col ? (unsigned)col->data.bot_right : 99u, col ? (unsigned)col->data.unit_attribute : 99u,
+                          (col && col->data.slate_flag) ? "s" : " ", hole, (dx == 0 && dz == 0) ? "]" : " ");
+            if (n >= (int)sizeof(line)) break;
+        }
+        printf("[AC/Switch]   %s\n", line);
+    }
+    fflush(stdout);
+}
+#endif
+
 static void Game_play_move(GAME* game) {
     GAME_PLAY* play = (GAME_PLAY*)game;
     int pause;
+
+#ifdef TARGET_SWITCH
+    if (g_ac_switch_dump_ground) {
+        g_ac_switch_dump_ground = 0;
+        ac_switch_dump_ground(play);
+    }
+#endif
 
 #ifdef TARGET_PC
     {

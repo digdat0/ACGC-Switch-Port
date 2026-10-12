@@ -72,3 +72,9 @@ keystore.properties
 *.jks
 *.p12
 *.keystore
+
+# Switch build
+build-switch/
+build-switch.log
+debug/
+build-switch-mesa/

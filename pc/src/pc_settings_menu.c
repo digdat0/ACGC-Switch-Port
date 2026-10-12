@@ -32,6 +32,12 @@ enum {
     ITEM_BINDINGS,
     ITEM_NOOK_JOB,
     ITEM_CLOCK_SYNC,
+#ifdef TARGET_SWITCH
+    ITEM_SW_FPS,
+    ITEM_SW_DYNRES,
+    ITEM_SW_MAXRES,
+    ITEM_SW_LOGGING,
+#endif
 };
 
 /* Per-item static metadata. restart=1 appends " *" and folds into the
@@ -42,6 +48,16 @@ typedef struct {
     int         restart;
 } Item;
 
+#ifdef TARGET_SWITCH
+/* On the Switch the window is the console screen, sync and MSAA are fixed, and the PC's resolution,
+ * frame cap and texture preload don't apply: only options that change something are listed */
+static const Item tab_video_items[] = {
+    { "Frame rate",     ITEM_SW_FPS,            0 },
+    { "Dynamic res",    ITEM_SW_DYNRES,         0 },
+    { "Max resolution", ITEM_SW_MAXRES,         0 },
+    { "Texture filter", ITEM_TEXTURE_FILTERING, 0 },
+};
+#else
 static const Item tab_video_items[] = {
     { "Display",    ITEM_DISPLAY,  0 },
     { "VSync",      ITEM_VSYNC,    0 },
@@ -51,6 +67,7 @@ static const Item tab_video_items[] = {
     { "Resolution", ITEM_RES,      0 },
     { "Textures",   ITEM_TEXTURES, 1 },
 };
+#endif
 
 static const Item tab_gameplay_items[] = {
     { "Resetti",          ITEM_RESETTI,          0 },
@@ -59,6 +76,9 @@ static const Item tab_gameplay_items[] = {
     { "NES aspect",       ITEM_NES_ASPECT,       0 },
     { "Nook's job",       ITEM_NOOK_JOB,         0 },
     { "Clock",            ITEM_CLOCK_SYNC,       0 },
+#ifdef TARGET_SWITCH
+    { "Enable logging",   ITEM_SW_LOGGING,       0 },
+#endif
 };
 
 static const Item tab_audio_items[] = {
@@ -263,7 +283,14 @@ static void recompute_dirty(void) {
         (s_pending.stick_deadzone   != g_pc_settings.stick_deadzone) ||
         (s_pending.cstick_deadzone  != g_pc_settings.cstick_deadzone) ||
         (s_pending.skip_first_job   != g_pc_settings.skip_first_job) ||
-        (s_pending.sync_clock       != g_pc_settings.sync_clock);
+        (s_pending.sync_clock       != g_pc_settings.sync_clock)
+#ifdef TARGET_SWITCH
+        || (s_pending.switch_fps        != g_pc_settings.switch_fps)
+        || (s_pending.switch_dynres     != g_pc_settings.switch_dynres)
+        || (s_pending.switch_resolution != g_pc_settings.switch_resolution)
+        || (s_pending.enable_logging    != g_pc_settings.enable_logging)
+#endif
+        ;
 }
 
 static void snapshot(void) {
@@ -301,6 +328,22 @@ static void item_cycle(int id, int dir) {
         case ITEM_TEXTURE_FILTERING:
             s_pending.texture_filtering = !s_pending.texture_filtering;
             break;
+#ifdef TARGET_SWITCH
+        case ITEM_SW_FPS:
+            s_pending.switch_fps = s_pending.switch_fps == 60 ? 30 : 60;
+            break;
+        case ITEM_SW_DYNRES:
+            s_pending.switch_dynres = !s_pending.switch_dynres;
+            break;
+        case ITEM_SW_MAXRES: {
+            static const int steps[] = { 480, 504, 540, 576, 624, 672, 720 };
+            const int count = (int)(sizeof(steps) / sizeof(steps[0]));
+            int idx = count - 1;
+            for (int i = 0; i < count; i++) if (s_pending.switch_resolution == steps[i]) { idx = i; break; }
+            idx = (idx + (dir > 0 ? 1 : count - 1)) % count;
+            s_pending.switch_resolution = steps[idx];
+        } break;
+#endif
         case ITEM_RES:
             pc_settings_cycle_resolution(&s_pending.window_width, &s_pending.window_height, dir);
             break;
@@ -328,6 +371,11 @@ static void item_cycle(int id, int dir) {
         case ITEM_CLOCK_SYNC:
             s_pending.sync_clock = !s_pending.sync_clock;
             break;
+#ifdef TARGET_SWITCH
+        case ITEM_SW_LOGGING:
+            s_pending.enable_logging = !s_pending.enable_logging;
+            break;
+#endif
         case ITEM_MASTER_VOLUME: {
             int v = s_pending.master_volume + (dir > 0 ? 10 : -10);
             if (v < 0)   v = 0;
@@ -378,6 +426,17 @@ static void item_format(int id, char* buf, size_t n) {
         case ITEM_RES:
             snprintf(buf, n, "< %dx%d >", s_pending.window_width, s_pending.window_height);
             break;
+#ifdef TARGET_SWITCH
+        case ITEM_SW_FPS:
+            snprintf(buf, n, "%s", s_pending.switch_fps == 30 ? "< 30 (locked) >" : "< 60 >");
+            break;
+        case ITEM_SW_DYNRES:
+            snprintf(buf, n, "%s", s_pending.switch_dynres ? "< On >" : "< Off >");
+            break;
+        case ITEM_SW_MAXRES:
+            snprintf(buf, n, "< %dp >", s_pending.switch_resolution);
+            break;
+#endif
         case ITEM_TEXTURES:
             snprintf(buf, n, "%s",
                 s_pending.preload_textures == 0 ? "< On Demand >" :
@@ -404,6 +463,11 @@ static void item_format(int id, char* buf, size_t n) {
         case ITEM_CLOCK_SYNC:
             snprintf(buf, n, "%s", s_pending.sync_clock ? "< Device time >" : "< Game time >");
             break;
+#ifdef TARGET_SWITCH
+        case ITEM_SW_LOGGING:
+            snprintf(buf, n, "%s", s_pending.enable_logging ? "< On >" : "< Off >");
+            break;
+#endif
         case ITEM_MASTER_VOLUME:
             snprintf(buf, n, "< %d%% >", s_pending.master_volume);
             break;
@@ -443,6 +507,12 @@ static int item_changed(int id) {
         case ITEM_NOOK_JOB:      return s_pending.skip_first_job != g_pc_settings.skip_first_job;
         case ITEM_CLOCK_SYNC:    return s_pending.sync_clock     != g_pc_settings.sync_clock;
         case ITEM_BINDINGS:      return 0; /* bindings save themselves */
+#ifdef TARGET_SWITCH
+        case ITEM_SW_FPS:        return s_pending.switch_fps        != g_pc_settings.switch_fps;
+        case ITEM_SW_DYNRES:     return s_pending.switch_dynres     != g_pc_settings.switch_dynres;
+        case ITEM_SW_MAXRES:     return s_pending.switch_resolution != g_pc_settings.switch_resolution;
+        case ITEM_SW_LOGGING:    return s_pending.enable_logging    != g_pc_settings.enable_logging;
+#endif
     }
     return 0;
 }

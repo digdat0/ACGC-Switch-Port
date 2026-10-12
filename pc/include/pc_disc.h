@@ -12,6 +12,14 @@ int pc_disc_init(void);
 /* Check if a disc image is open. */
 int pc_disc_is_open(void);
 
+/* After pc_disc_init: why it failed (PC_DISC_*), and the open disc's 6-character game ID
+ * plus revision byte (id[0] == 0 if none). */
+#define PC_DISC_OK        0
+#define PC_DISC_NOT_FOUND 1  /* no .iso/.gcm/.ciso file */
+#define PC_DISC_INVALID   2  /* a file, but not a GameCube disc image */
+int pc_disc_status(void);
+void pc_disc_game_id(char id[7], int* revision);
+
 /* Find a file in the disc FST by path (e.g., "COPYDATE", "audiores/banks/bank0.aw").
  * Leading '/' is stripped automatically. Returns 1 if found. */
 int pc_disc_find_file(const char* path, u32* disc_offset, u32* file_size);

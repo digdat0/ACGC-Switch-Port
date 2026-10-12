@@ -328,11 +328,24 @@ static int find_disc_image(char* out_path, int out_sz) {
 
 /* ---- public API ---- */
 
+static int g_disc_status = PC_DISC_NOT_FOUND;
+static char g_disc_id[7];
+static int g_disc_rev;
+
+int pc_disc_status(void) { return g_disc_status; }
+
+void pc_disc_game_id(char id[7], int* revision) {
+    memcpy(id, g_disc_id, 7);
+    if (revision) *revision = g_disc_rev;
+}
+
 int pc_disc_init(void) {
     char path[512];
 
     if (g_disc_open) return 1;
+    g_disc_status = PC_DISC_NOT_FOUND;
     if (!find_disc_image(path, sizeof(path))) return 0;
+    g_disc_status = PC_DISC_INVALID;
     if (!disc_open(&g_disc, path)) return 0;
 
     if (!gcm_verify(&g_disc)) {
@@ -340,10 +353,14 @@ int pc_disc_init(void) {
         disc_close(&g_disc);
         return 0;
     }
+    g_disc_status = PC_DISC_OK;
 
     {
-        u8 id[7];
-        disc_read(&g_disc, 0, id, 6);
+        u8 id[8];
+        disc_read(&g_disc, 0, id, 8);
+        memcpy(g_disc_id, id, 6);
+        g_disc_id[6] = '\0';
+        g_disc_rev = id[7];
         id[6] = '\0';
         if (g_pc_verbose) printf("[PC] Disc image: %s (%s, %s)\n",
             path, g_disc.is_ciso ? "CISO" : "ISO/GCM", id);
@@ -381,9 +398,31 @@ int pc_disc_find_file(const char* path, u32* disc_offset, u32* file_size) {
     return 0;
 }
 
+#ifdef TARGET_SWITCH
+#include <time.h>
+/* Mid-play disc reads run on the main thread (the game's async reads complete inline):
+ * time them so a slow frame can say whether the SD card was the cause */
+unsigned long long g_ac_switch_disc_ns;
+unsigned g_ac_switch_disc_bytes;
+
+static unsigned long long disc_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
+}
+#endif
+
 int pc_disc_read(u32 offset, void* dest, u32 size) {
     if (!g_disc_open) return 0;
+#ifdef TARGET_SWITCH
+    unsigned long long t0 = disc_now_ns();
+    int ok = disc_read(&g_disc, offset, dest, size);
+    g_ac_switch_disc_ns += disc_now_ns() - t0;
+    g_ac_switch_disc_bytes += size;
+    return ok;
+#else
     return disc_read(&g_disc, offset, dest, size);
+#endif
 }
 
 u8* pc_disc_extract_dol(void) {

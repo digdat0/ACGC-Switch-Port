@@ -4,6 +4,9 @@ in vec2 v_texcoord0;
 in vec2 v_texcoord1;
 in vec3 v_normal;
 in float v_fog_z;
+#ifdef AC_VERTEX_LIGHTING
+in vec4 v_lit; /* channel 0 lit per vertex (default.vert) */
+#endif
 
 /* Fog on/off is separate from the range params so shader specialization can
    fold the branch while start/end stay dynamic */
@@ -312,6 +315,9 @@ void main() {
     if (u_lighting_cfg0.w == 0) {
         rasColor = vec4(1.0);
     } else {
+#ifdef AC_VERTEX_LIGHTING
+        rasColor = v_lit;
+#else
         vec3 matC = (u_lighting_cfg0.y != 0) ? v_color.rgb : u_chan_color[0].rgb;
         vec3 ambC = (u_lighting_cfg0.z != 0) ? v_color.rgb : u_chan_color[1].rgb;
         if (u_lighting_cfg0.x != 0) {
@@ -329,6 +335,7 @@ void main() {
         }
         float matA = (u_lighting_cfg1.y != 0) ? v_color.a : u_chan_color[0].a;
         rasColor.a = (u_lighting_cfg1.x != 0) ? matA * u_chan_color[1].a : matA;
+#endif
     }
 
     vec4 prev = u_tev_prev;

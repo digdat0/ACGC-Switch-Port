@@ -328,6 +328,19 @@ static void __osFree_NoLock(OSArena* arena, void* ptr) {
             static void* s_last_bad_ptr;
             if (s_last_bad_ptr != ptr) {
                 s_last_bad_ptr = ptr;
+#ifdef TARGET_SWITCH
+                {
+                    /* which game code frees something that isn't a block (first 10 bad pointers) */
+                    extern void ac_switch_log_backtrace(const char* tag);
+                    static int s_bad_logged;
+                    if (s_bad_logged < 10) {
+                        char tag[64];
+                        s_bad_logged++;
+                        snprintf(tag, sizeof(tag), "__osFree of a non-block %p", ptr);
+                        ac_switch_log_backtrace(tag);
+                    }
+                }
+#endif
                 OSReport(VT_COL(RED, WHITE) "__osFree:不正解放(%08x) caller %p\n" VT_RST, ptr,
                          __builtin_return_address(0)); // __osFree: irregular deallocation
             }

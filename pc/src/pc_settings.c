@@ -4,6 +4,12 @@
 #include "m_player_lib.h"
 #include "ac_birth_control.h"
 
+#ifdef TARGET_SWITCH
+int g_pc_switch_resolution = 720; /* maximum render height on Switch (switch_glue.c) */
+int g_pc_switch_dynres = 1;         /* lower the render height when the GPU misses 30 fps */
+int g_pc_switch_fps = 60;           /* 60 (dynamic resolution keeps it) or 30 (locked, as the GameCube) */
+#endif
+
 #define PC_DEFAULT_LANGUAGE "default"
 
 /* EUR translation profile: translations/<lang>/ (msg.bin, *.<lang>.arc, assets/) */
@@ -27,6 +33,12 @@ PCSettings g_pc_settings = {
     .cstick_deadzone = 12,
     .skip_first_job = 0,
     .sync_clock = 0,
+#ifdef TARGET_SWITCH
+    .switch_fps = 60,
+    .switch_dynres = 1,
+    .switch_resolution = 720,
+    .enable_logging = 0, /* off for players (a little faster); on for bug reports (Gameplay tab) */
+#endif
 };
 
 static const char* SETTINGS_FILE = "settings.ini";
@@ -110,6 +122,24 @@ static void apply_setting(const char* key, const char* value) {
         return;
     }
 
+#ifdef TARGET_SWITCH
+    if (strcmp(key, "switch_resolution") == 0) {
+        if (val >= 360 && val <= 1080) g_pc_settings.switch_resolution = val;
+        return;
+    }
+    if (strcmp(key, "switch_dynamic_res") == 0) {
+        if (val == 0 || val == 1) g_pc_settings.switch_dynres = val;
+        return;
+    }
+    if (strcmp(key, "switch_fps") == 0) {
+        if (val == 30 || val == 60) g_pc_settings.switch_fps = val;
+        return;
+    }
+    if (strcmp(key, "enable_logging") == 0) {
+        if (val == 0 || val == 1) g_pc_settings.enable_logging = val;
+        return;
+    }
+#endif
     if (strcmp(key, "window_width") == 0) {
         if (val >= 640) g_pc_settings.window_width = val;
     } else if (strcmp(key, "window_height") == 0) {
@@ -158,13 +188,28 @@ static void apply_frame_limit_setting(void) {
         g_pc_frame_limit_override = -1;
     }
 
+#ifdef TARGET_SWITCH
+    /* The Switch video settings take effect here (the live values switch_glue.c reads), and
+     * switch_fps decides the frame rate (30 = the GameCube's rate, each frame shown for two refreshes) */
+    g_pc_switch_fps = g_pc_settings.switch_fps;
+    g_pc_switch_dynres = g_pc_settings.switch_dynres;
+    g_pc_switch_resolution = g_pc_settings.switch_resolution;
+    g_pc_settings.max_fps = g_pc_switch_fps;
+#endif
     max_fps = g_pc_settings.max_fps;
 
     if (max_fps <= 0) {
         max_fps = 0;
     }
 
+#ifdef TARGET_SWITCH
+    /* The swap interval paces frames to the display (pc_main.c). The timer is only a backstop,
+     * set a little faster: pacing exactly 33.3 ms after the swap pushed frames past their
+     * refresh slot now and then (an uneven frame = a visible jerk). */
+    g_frame_limiter = (u32)(max_fps + 2);
+#else
     g_frame_limiter = (u32)max_fps;
+#endif
 }
 
 static void apply_borderless_acres_setting(void) {
@@ -204,6 +249,18 @@ void pc_settings_save(void) {
     fprintf(f, "# Max FPS: 60, 120, 240, or 0 for uncapped\n");
     fprintf(f, "max_fps = %d\n", g_pc_settings.max_fps);
     fprintf(f, "\n");
+#ifdef TARGET_SWITCH
+    fprintf(f, "# Switch: highest height the game renders at, always 16:9 widescreen and scaled to fill the screen:\n");
+    fprintf(f, "# 720 = sharpest, 576/540 = less GPU work, 480 = the GameCube's own resolution (854x480).\n");
+    fprintf(f, "switch_resolution = %d\n", g_pc_settings.switch_resolution);
+    fprintf(f, "\n");
+    fprintf(f, "# Switch: lower the resolution automatically (down to 432) in busy scenes to hold the frame rate: 1 = on, 0 = off\n");
+    fprintf(f, "switch_dynamic_res = %d\n", g_pc_settings.switch_dynres);
+    fprintf(f, "\n");
+    fprintf(f, "# Switch: frame rate. 60 = smooth (resolution adapts to hold it), 30 = locked like the GameCube (sharpest)\n");
+    fprintf(f, "switch_fps = %d\n", g_pc_settings.switch_fps);
+    fprintf(f, "\n");
+#endif
     fprintf(f, "# Anti-aliasing samples: 0 = off, 2, 4, or 8\n");
     fprintf(f, "msaa = %d\n", g_pc_settings.msaa);
     fprintf(f, "\n");
@@ -233,6 +290,11 @@ void pc_settings_save(void) {
     fprintf(f, "# Reset the in-game clock to the device time when loading: 0 = keep the game's own time, 1 = sync\n");
     fprintf(f, "sync_clock = %d\n", g_pc_settings.sync_clock);
     fprintf(f, "\n");
+#ifdef TARGET_SWITCH
+    fprintf(f, "# Write stdout.log/stderr.log (for bug reports) and allow the ZL+ZR+L3 ground dump: 1 = on, 0 = off (faster)\n");
+    fprintf(f, "enable_logging = %d\n", g_pc_settings.enable_logging);
+    fprintf(f, "\n");
+#endif
     fprintf(f, "[Audio]\n");
     fprintf(f, "# Master output volume as a percentage (0-100)\n");
     fprintf(f, "master_volume = %d\n", g_pc_settings.master_volume);
@@ -341,6 +403,12 @@ void pc_settings_cycle_resolution(int* width, int* height, int dir) {
 }
 
 void pc_settings_apply(void) {
+#ifdef TARGET_SWITCH
+    {
+        extern void ac_switch_set_logging(int on);
+        ac_switch_set_logging(g_pc_settings.enable_logging);
+    }
+#endif
     apply_frame_limit_setting();
     apply_borderless_acres_setting();
 
@@ -349,6 +417,11 @@ void pc_settings_apply(void) {
     int w = g_pc_settings.window_width;
     int h = g_pc_settings.window_height;
 
+#ifdef TARGET_SWITCH
+    /* The window is the console screen (720p, set in pc_main.c): no resize/fullscreen */
+    g_pc_settings.msaa = 0;
+    goto apply_swap;
+#endif
     switch (g_pc_settings.fullscreen) {
         case 1: {
             /* Exclusive fullscreen at the user's chosen resolution. SDL
@@ -386,7 +459,13 @@ void pc_settings_apply(void) {
         }
     }
 
+#ifdef TARGET_SWITCH
+apply_swap:
+    /* vsync always (pc_main.c); max_fps = 30 shows each frame for exactly two refreshes */
+    SDL_GL_SetSwapInterval(g_pc_switch_fps == 30 ? 2 : 1);
+#else
     SDL_GL_SetSwapInterval(g_pc_settings.vsync);
+#endif
     pc_platform_update_window_size();
 
     printf("[Settings] Applied: %dx%d fullscreen=%d vsync=%d max_fps=%d msaa=%d\n",

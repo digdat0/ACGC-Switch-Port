@@ -1,122 +1,205 @@
-# Animal Crossing (GameCube) – Android Port
+<p align="center">
+  <img src="switch/art/gcnx_logo.png" alt="Animal Crossing gcNX" width="420">
+</p>
 
-An Android port of [flyngmt/ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port), the native PC port of
-Animal Crossing built on the [ac-decomp](https://github.com/ACreTeam/ac-decomp) decompilation.
-The original game code runs natively on the device; GX is translated to OpenGL ES 3.
+# Animal Crossing gcNX
 
-> Built with AI coding agents – **Z.ai (GLM)**, **OpenAI Codex** and **Claude** – under human supervision.
-> See [How this port was made](#how-this-port-was-made).
+**The GameCube Animal Crossing, running natively on Nintendo Switch: 60 fps in handheld mode at stock clocks.**
 
-**This repository and the app contain no game data.** You need your own copy of the game.
-HD textures and translations are fetched or generated **on the device, by you**, from their
-original sources (see below).
+gcNX is a homebrew port of Animal Crossing (GameCube, 2002) for Switch consoles running custom firmware. It is not
+emulation. The game's own code comes from the community's complete decompilation and is compiled for the Switch's
+ARM CPU. Its graphics are translated to OpenGL ES and run on the Switch GPU.
+
+> **This release contains no game assets. Requires a USA disc image (GAFE01, ISO/GCM/CISO). Always keep a backup
+> of your save files.**
+>
+> Unofficial fan project, not affiliated with, endorsed or sponsored by Nintendo. *Animal Crossing* is a trademark
+> of Nintendo. Everything here is open source; the game's textures, models, sound, music and text are read from
+> your own disc image at run time and are never part of this repository or its releases.
+
+**Status: v1.0 beta.** The game is fully playable. See [Known issues](#known-issues) before you start, and back up
+your save regularly.
+
+## What you need
 
 | | |
 |---|---|
-| Game disc | Animal Crossing **USA** (GAFE01, Rev 0) – `.iso`, `.gcm`, `.ciso` or NKit (`.nkit.iso`) |
-| Devices | Android 8+, ARM CPU (`arm64-v8a` or `armeabi-v7a`) and OpenGL ES 3. One APK for both; 64-bit-only devices are supported since v0.4.0 (tested on an AYN Odin 3). |
-| HD textures (optional) | needs `GL_KHR_texture_compression_astc_ldr` (practically every current Android GPU) |
+| Console | A Nintendo Switch running [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) custom firmware |
+| Game | Your own disc image of **Animal Crossing (USA)**, game ID **GAFE01**, as `.iso`, `.gcm` or `.ciso`. Dolphin's compressed formats (RVZ, WIA, GCZ) and NKit images are not supported: convert them to a plain ISO in Dolphin first (right-click the game, *Convert File…*, format ISO) |
+| SD card | About 1.6 GB free (the disc image is 1.4 GB) |
+| Launch mode | **Title takeover**: hold **R** while starting any game, then open the Homebrew Menu. Album (applet) mode is refused: it gets too little memory |
 
-## Download
+## Install
 
-Get the APK from [Releases](https://github.com/zwaetschge/ACGC-Android-Port/releases). It contains no game
-data; the launcher walks you through importing your own disc.
+1. Download `AnimalCrossing-gcNX.nro` from the [Releases](../../releases) page. A release contains the `.nro` and
+   this README, nothing else.
+2. On the SD card, create a folder for it under `switch/` (for example `switch/AnimalCrossing-gcNX/`) and put
+   `AnimalCrossing-gcNX.nro` in it. The folder name doesn't matter: gcNX keeps everything in the folder the
+   `.nro` is in.
+3. Put your disc image in the same folder. Any file name works, but keep only one disc image there.
+   ```
+   sdmc:/switch/AnimalCrossing-gcNX/
+   ├── AnimalCrossing-gcNX.nro
+   └── Animal Crossing.iso
+   ```
+4. Hold **R** while starting any game, then open **Animal Crossing gcNX** in the Homebrew Menu.
 
-## Features
+The **first start** compiles the game's shaders and takes about a minute. Later starts take a few seconds.
 
-- Full game, Dolphin-compatible GCI saves (app-private storage), 32- and 64-bit ARM
-- Fullscreen with hor+ widescreen (16:9, 16:10, …) and a widened UI (dialogs, choices, inventory, HUD)
-- Gamepad, keyboard and an on-screen **touch overlay** (GameCube layout, hides when a controller is used)
-- Outdoor C-stick camera and the QoL options of upstream 0.9.3 (bells to wallet, fast text, tree shaking with net/rod, …)
-- **HD texture pack**: one-tap download of the community *Animal Crossing HD Texture Pack* and on-device BC7 → ASTC conversion
-- **Translations** (German, French, Italian, Spanish) generated from your European disc (GAFP01)
-- Launcher in the system language (English, German, French, Italian, Spanish) with a language switch that also selects the game language
-- **Play together**: visit a friend's town by code through a small server anyone can host ([tools/multiplayer-server](tools/multiplayer-server))
-- Optional Deluxe-style settings in the in-game options (Android *Back* opens them): skip Tom Nook's part-time job, sync the clock to the device time
-- **Animal Crossing Deluxe** (Cuyler36's mod) can be built from your disc and is played in Dolphin – it replaces the game code, so it cannot run on this port itself
+If something is wrong (no game file, an unreadable or unsupported file, a different game or region, or Album mode), the game
+shows a message explaining what to fix and exits. It never starts half-way.
 
-## Using the app
+## Updating
 
-The launcher has these sections:
+Replace `AnimalCrossing-gcNX.nro` and keep everything else. The folder holds your data:
 
-1. **Game data** – choose your USA disc image (file picker or SMB share). NKit images are rebuilt into a
-   plain ISO on the device.
-2. **HD textures (optional)** – *Download & install* fetches the pack (~146 MB) from the link published in the
-   pack's [Dolphin forum thread](https://forums.dolphin-emu.org/Thread-animal-crossing-hd-texture-pack-version-23-feb-22nd-2026)
-   and converts it (about 2 minutes on a recent phone, ~1.5 GB). If Google Drive refuses the download, get the
-   ZIP from the thread yourself and use *Choose ZIP*.
-3. **Language (optional)** – the language chip (top right) selects the launcher and game language; it
-   defaults to the system language. For German, French, Italian or Spanish, *Create from EU disc* asks for
-   your **European** disc image (GAFP01, NKit works) and extracts that language's text, item names and
-   villager names into the app. English is built in.
-   German additionally gets the pack's German UI textures (notice board, HUD, inventory labels) when HD
-   textures are installed.
+| Folder or file | What it is | Keep it? |
+|---|---|---|
+| `save/` | Your town: Dolphin-compatible GCI memory card files | **Always.** Back it up before updating |
+| your disc image | The game | Yes |
+| `cache/` | Compiled shaders | Yes. Deleting it only makes the next start slow again |
+| `settings.ini` | Settings | Optional |
+| `stdout.log`, `stderr.log` | Logs, only written while [logging](#logging-and-reporting-a-problem) is on (`*.prev.log` from the run before) | No |
+| `crash.log` | Written if the game crashes, even with logging off | No |
 
-4. **Play together (optional)** – the GameCube game's multiplayer is visiting a friend's town from memory
-   card B. Instead of handing over a card, one player *Shares* their town and gets a short code; the friend
-   enters it under *Visit a town*, takes the train in the game, and later *Sends the town back*. The owner then
-   *Gets the town back*. This needs a server that one of you hosts – a single Python file or a Docker container,
-   see [tools/multiplayer-server](tools/multiplayer-server/README.md).
-5. **Animal Crossing Deluxe (optional)** – builds Cuyler36's [Deluxe](https://cuyler36.github.io/acdx/) image
-   from your disc with the official patches and opens it in [Dolphin](https://dolphin-emu.org/).
+gcNX writes nothing outside the folder its `.nro` is in.
 
-Settings that the original game has no menu for are in the in-game options: press *Back* (or *Esc* on a
-keyboard) while playing. *Gameplay* has **Nook's job** (skip the part-time job; a running job is finished on the
-next load) and **Clock** (reset the in-game clock to the device time on every load).
+## Controls
 
-Data lives in the app's private storage (`files/rom`, `files/texture_pack`, `files/translations`,
-`files/save`) and is removed when the app is uninstalled. Back up `files/save` first.
+The GameCube controller maps onto the Switch's buttons by label.
 
-## Building
-
-Requirements: Android SDK with NDK 27.0.12077973 and CMake 3.22.1, JDK 17. Internet access during the first build.
-
-```sh
-./gradlew assembleDebug
-# -> app/build/outputs/apk/debug/app-debug.apk
-```
-
-The `fetchThirdParty` task downloads SDL2 2.30.12, ARM astc-encoder 5.7.0 and bcdec into
-`app/src/main/cpp/third_party/` (not committed). Chaquopy provides the Python runtime for the disc and
-translation tools in `app/src/main/python/`.
-
-### Layout
-
-| Path | Content |
+| GameCube | Switch |
 |---|---|
-| `src/`, `include/`, `pc/` | decomp + PC port (upstream) with the Android changes (`TARGET_ANDROID`) |
-| `app/` | Android app: launcher, SDL activity, touch overlay, CMake build |
-| `app/src/main/cpp/texconv/` | BC7/BC1/BC3 → ASTC 4x4 converter (JNI) |
-| `app/src/main/python/acport/` | disc reader (ISO/CISO/NKit), NKit → ISO, translation pipeline |
-| `app/src/main/assets/l10n/de-DE_textures.json` | PAL→USA texture *hash* table for the German UI textures (no image data) |
-| `tools/android/` | desktop scripts used to create the hash table / test conversions |
-| `docs/README-PC-PORT.md` | the upstream PC port README |
+| Control stick, C-stick | Left stick, right stick |
+| A, B, X, Y | A, B, X, Y |
+| Z | R |
+| L, R | ZL, ZR |
+| Start | + |
+| D-pad | D-pad |
+| *Port menu (settings, controls)* | − |
 
-### Release builds
+Handheld, docked and tabletop modes all work, and you can switch between them while playing.
 
-`./gradlew assembleRelease` signs with the key from a `keystore.properties` in the project root
-(`storePassword`, `keyPassword`, `keyAlias` and `storeFile` or `storeBase64`, PKCS12; never committed).
-Without it the release APK is signed with the debug key.
+## Settings
 
-## How this port was made
+Press − for the settings menu. Changes apply immediately and are saved to `settings.ini`. The **Video** tab:
 
-This Android port was developed with AI coding agents, supervised and tested on real hardware by a human:
-**[Z.ai](https://z.ai) (GLM)**, **[OpenAI Codex](https://openai.com/codex)** and
-**[Claude](https://claude.com/claude-code) (Anthropic)**. They did the porting work – GLES3 shell, input,
-widescreen UI, touch controls, the BC7→ASTC converter, the on-device disc/translation tooling – and the
-debugging on an Android tablet (e.g. the clock overflow, the dialogue wedge and the translation offset bug).
-The decompilation and the PC port it builds on are the work of the people credited below.
+| Option | Default | Meaning | `settings.ini` key |
+|---|---|---|---|
+| Frame rate | 60 | 60, or 30 for the GameCube's own frame rate, locked and very even | `switch_fps` |
+| Dynamic res | On | Lowers the render resolution in busy scenes to hold the frame rate. Off = always at the max resolution | `switch_dynamic_res` |
+| Max resolution | 720p | Highest render height (480p–720p). The picture is always 16:9 and fills the screen | `switch_resolution` |
+| Texture filter | On | Off = sharp, blocky textures (nearest-pixel) | `texture_filtering` |
+
+The other tabs hold audio, controls, and gameplay options from the PC port, such as Resetti, Nook's job and the clock.
+The **Gameplay** tab also has **Enable logging** (off by default), see
+[Logging and reporting a problem](#logging-and-reporting-a-problem).
+
+## Not supported
+
+- **HD texture packs.** The PC port's `texture_pack/` folder (Dolphin-format HD packs) is not supported on the
+  Switch: a full pack added about 30 s to every start and drew some areas black. gcNX ignores the folder.
+- **Album (applet) mode.** Start gcNX with title takeover (hold **R** while starting a game).
+- **Other regions and versions.** Only the USA release (GAFE01) works. Not the European or Japanese releases, *Dōbutsu
+  no Mori+/e+*, or the Deluxe mod.
+- **Compressed or trimmed disc images** (RVZ, WIA, GCZ, NKit): convert them to ISO in Dolphin first.
+
+## Performance
+
+In handheld mode at stock clocks the game targets 60 fps. Dynamic resolution renders busy scenes at 432p–540p
+and quiet ones up to 720p, upscaled to the screen. Docked, the GPU is faster and the resolution climbs higher.
+gcNX asks the system for the GPU speed retail games use in handheld mode (460 MHz), the official profile, not an
+overclock. It restores the previous setting when you exit.
+
+## Known issues
+
+- **Invisible but solid spots from earlier versions are repaired automatically.** Builds before v1.0 could leave
+  the marker of a house-plot sign behind without its sign (a memory overrun in the 64-bit build), which felt like
+  bumping into an invisible rock. gcNX fixes the cause and turns any such leftover back into a sign at start-up,
+  so you may notice a few new signs in your town. If you still bump into something invisible, record it with the
+  [ground dump](#reporting-an-invisible-object).
+- In busy areas the picture is softer (432p–480p), the trade-off for a steady 60 fps.
+- The first start takes about a minute while the shaders compile.
+
+## Logging and reporting a problem
+
+Logging is **off by default**, so the game never writes to the SD card while you play. To turn it on:
+
+1. Press **−** to open the settings menu and go to the **Gameplay** tab.
+2. Set **Enable logging** to **On** and choose **Apply**. It takes effect at once and is remembered
+   (`enable_logging = 1` in `settings.ini`).
+
+While it is on, gcNX writes `stdout.log` and `stderr.log` into its folder. Turn it off again when you are done; it
+costs a little performance.
+
+### Reporting an invisible object
+
+If you bump into something you can't see (it blocks you like a rock, but you can walk around it):
+
+1. Make sure **Enable logging** is on.
+2. Stand right next to the spot, hold **ZL + ZR** and click the **left stick** (L3). Do it once or twice at each
+   spot; the combination does nothing while logging is off.
+3. Each press writes a map of the ground around you (item ids, collision, holes) to `stdout.log`.
+4. Open an issue and attach `stdout.log`, with a note of roughly where in town each spot was.
+
+### What to attach
+
+Turn on logging, reproduce the problem, then open an [issue](../../issues) and attach, from the gcNX folder:
+
+- `stdout.log` and `stderr.log`, and `crash.log` if there is one. Copy them **before** starting the game again;
+  the next start moves them to `*.prev.log`.
+- For a crash with an Atmosphère error screen: the newest file in `sdmc:/atmosphere/crash_reports/` or
+  `sdmc:/atmosphere/fatal_reports/`.
+- What you were doing, and whether you were in handheld or docked mode.
+
+## Building from source
+
+See [switch/BUILDING.md](switch/BUILDING.md). In short: devkitPro (`switch-dev`, `switch-sdl2`, `switch-mesa`,
+`switch-libjpeg-turbo`), then optionally `switch/mesa/build_mesa.sh` for the shader cache build of Mesa, then
+`./switch/build.sh`. The `.nro` lands in `build-switch/sdcard/switch/AnimalCrossing-gcNX/`.
+
+## How it works
+
+- The game code is the [ac-decomp](https://github.com/ACreTeam/ac-decomp) decompilation, compiled as-is.
+- [ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port) supplies the platform layer: GameCube graphics (GX) to
+  OpenGL, audio, input, disc and save handling. [ACGC-Android-Port](https://github.com/zwaetschge/ACGC-Android-Port)
+  added the 64-bit ARM and OpenGL ES 3 support this build starts from.
+- gcNX adds the Switch layer in `switch/`: libnx/SDL2 start-up, SD card layout, crash reporting, the loading screen
+  and launch checks, and a performance pass for the Switch's GPU. That pass covers dynamic resolution, a ring
+  buffer for vertices, compact texture formats and mipmaps, per-vertex lighting, texture decoding on a spare CPU
+  core, GPU-side screen copies, refresh-locked frame pacing, and a persistent Mesa shader cache.
 
 ## Credits
 
-- [ACreTeam/ac-decomp](https://github.com/ACreTeam/ac-decomp) – decompilation (CC0)
-- [flyngmt/ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port) – PC port (MIT), includes FixNES (MIT)
-- [birabittoh/ACGC-PC-Port `l10n`](https://github.com/birabittoh/ACGC-PC-Port/tree/l10n) – EUR translation
-  loader and tools (`pc/src/pc_msg_eur*`, `app/src/main/python/acport/l10n/`); pyjkernel is GPL-3.0
-- 64-bit port groundwork by Marco Andronaco (birabittoh) and chasem-dev in
-  [birabittoh/ACGC-PC-Port](https://github.com/birabittoh/ACGC-PC-Port); adapted here so that 32-bit builds stay
-  unchanged (64-bit code paths sit behind `__SIZEOF_POINTER__ == 8`)
-- *Animal Crossing HD Texture Pack* – TechieAndroid, Brackenhawk and the AC modding community (downloaded at runtime, not redistributed)
-- SDL2 (zlib), ARM astc-encoder (Apache-2.0), bcdec (MIT/Unlicense), Chaquopy (MIT), jcifs-ng (LGPL-2.1)
+gcNX stands on a lot of other people's work. Thank you all.
 
-See [THIRD_PARTY.md](THIRD_PARTY.md). Animal Crossing is © Nintendo. This project is not affiliated with Nintendo.
+- **[ACreTeam](https://github.com/ACreTeam/ac-decomp)** and the ac-decomp contributors: the complete decompilation
+  of Animal Crossing, which everything here is built on (CC0 1.0).
+- **[FlyingMeta](https://github.com/flyngmt/ACGC-PC-Port)** and the ACGC-PC-Port contributors, including oprel,
+  chasem-dev, Marco Andronaco, Cuyler36 and Jakob Edgeworth: the PC port layer (MIT).
+- **[Zwaetschge](https://github.com/zwaetschge/ACGC-Android-Port)**: the Android port, the 64-bit ARM / OpenGL ES 3
+  base of this build.
+- **[FIX94](https://github.com/FIX94/fixNES)**: fixNES, which runs the in-game NES games (MIT).
+- **birabittoh**: the l10n branch's EUR message loader, carried in from the PC/Android ports.
+- **[centollOS](https://github.com/centollOS)**: [SwitchWaker](https://github.com/centollOS/SwitchWaker)'s Switch
+  GPU performance study, the source of several of the performance techniques here (MIT), and
+  [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD)'s Mesa shader cache patches, used unchanged as
+  `switch/mesa/patches/0001`–`0004` (MPL-2.0).
+- **[devkitPro](https://devkitpro.org)**: devkitA64, libnx and the Switch ports of SDL2, Mesa and
+  libjpeg-turbo, plus **[Mesa](https://mesa3d.org)**, **[SDL](https://libsdl.org)** and
+  **[libjpeg-turbo](https://libjpeg-turbo.org)** themselves.
+- **[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)**: the custom firmware that makes homebrew possible.
+- The gcNX logo and icon are original fan art made for this project.
+
+Built with Claude (Anthropic's AI coding assistant) under human direction and testing on real hardware.
+
+Full third-party notices: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## License
+
+- The decompiled game code (from ac-decomp) is **CC0 1.0** (public domain).
+- The PC port layer (`pc/`) and the gcNX Switch layer (`switch/`) are **MIT**. See [LICENSE](LICENSE).
+- `switch/mesa/patches/0001`–`0004` are **MPL-2.0** (from SwitchWakerHD). The binary links Mesa built with
+  them; their source is in this repository.
+- The artwork in `switch/art/` and `switch/icon.jpg` is original fan art by the gcNX author, also **MIT**.
+- None of this grants any rights to Nintendo's game, characters or trademarks. You must own the game you play.

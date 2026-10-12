@@ -482,6 +482,28 @@ extern void graph_proc(void* arg) {
                 delta_time = dt_num_60fps_frames / 60.0;
             }
 
+#ifdef TARGET_SWITCH
+            /* Advance game time in whole display refreshes. Frames reach the screen exactly every
+             * 16.7 ms (vsync), but the CPU-side gap between loop starts wobbles by a few ms with the
+             * driver's buffer queue (15, 18, 16...), so motion moved by uneven steps on an even display:
+             * micro-stutter at a steady 60 fps. Rounding to refreshes (with the remainder carried, so
+             * game time never drifts from real time) makes every shown frame advance exactly what it
+             * is on screen for; a missed refresh advances two. */
+            {
+                static double s_dt_residual;
+                const double period = 1.0 / 60.0;
+                double t = delta_time + s_dt_residual;
+                double n = (double)(int)(t / period + 0.5);
+                if (n < 1.0) n = 1.0;
+                if (n > 4.0) n = 4.0;
+                s_dt_residual = t - n * period;
+                if (s_dt_residual > period) s_dt_residual = period;
+                if (s_dt_residual < -period) s_dt_residual = -period;
+                delta_time = n * period;
+                dt_num_60fps_frames = n;
+            }
+#endif
+
 #ifdef TARGET_PC
             if (g_pc_speedhack_enabled) {
                 dt_num_60fps_frames *= PC_SPEEDHACK_MULTIPLIER;

@@ -55,3 +55,44 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+- The Animal Crossing gcNX Switch layer (switch/ directory and all
+  #ifdef TARGET_SWITCH additions to other files) is licensed under the
+  MIT License below.
+
+
+MIT License
+
+Copyright (c) 2026 Animal Crossing gcNX contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+- switch/mesa/patches/0001-0004 come from centollOS/SwitchWakerHD and are
+  licensed under the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/).
+  switch/mesa/patches/0005 is under the MIT License above.
+
+- The artwork in switch/art/ and switch/icon.jpg is original fan art by the
+  Animal Crossing gcNX author, licensed under the MIT License above. (It is
+  fan art: the MIT License covers the artwork itself and grants no rights to
+  Nintendo's trademarks or characters.)
+
+- Third-party libraries linked into the .nro are listed with their licenses
+  in THIRD_PARTY.md.
+
+Animal Crossing is a trademark of Nintendo. This project contains no game
+data and is not affiliated with or endorsed by Nintendo.

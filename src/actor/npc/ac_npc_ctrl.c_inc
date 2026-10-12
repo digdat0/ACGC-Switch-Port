@@ -527,8 +527,9 @@ static int aNPC_setupActor_proc(GAME_PLAY* play, mActor_name_t name, s8 idx, int
 
 #ifndef aNPC_NPC2
 #if defined(TARGET_PC) && __SIZEOF_POINTER__ == 8
-/* 64-bit: NPC structs are larger due to pointer widening */
-#define aNPC_ACTOR_CLASS_SLOT_SIZE 0xC00
+/* 64-bit: NPC structs are larger due to pointer widening. The shop masters are 0xC28 bytes there,
+ * more than the 0xC00 this was before, so Nook's shop actors were refused. */
+#define aNPC_ACTOR_CLASS_SLOT_SIZE 0x1000
 #elif defined(TARGET_PC)
 #define aNPC_ACTOR_CLASS_SLOT_SIZE 0xA50
 #else
@@ -661,8 +662,9 @@ static ACTOR* aNPC_get_actor_area_proc(size_t size, const char* actor_name, int 
 
     if (size > aNPC_ACTOR_CLASS_SLOT_SIZE) {
 #ifdef TARGET_PC
-        extern int g_pc_verbose;
-        if (g_pc_verbose) {
+        static int s_reported;
+        if (s_reported < 8) {
+            s_reported++;
             printf("[NPC] actor slot REJECTED: size=0x%x > slot=0x%x (%s:%d)\n", (unsigned)size,
                    aNPC_ACTOR_CLASS_SLOT_SIZE, actor_name, line);
         }
@@ -714,15 +716,20 @@ static void aNPC_dma_draw_data_proc(aNPC_draw_data_c* draw_data_p, mActor_name_t
 }
 
 #ifndef aNPC_NPC2
+#ifdef TARGET_PC
+/* 16-byte aligned, so ALIGN_NEXT in aNPC_keep_actor_class adds nothing and the whole slot is usable.
+ * (With a u64 in front, every other slot lost 8 bytes and a full-size actor overran its slot.) */
 typedef struct {
-    u64 align;
     /* PC dt fields grew NPC_ACTOR past the original GC 0x9D0 slot. */
     u8 buf[aNPC_ACTOR_CLASS_SLOT_SIZE];
-} aNPC_actor_class_overlay_c;
+} __attribute__((aligned(16))) aNPC_actor_class_overlay_c;
 
-#ifdef TARGET_PC
-typedef char aNPC_pc_actor_slot_backing_too_small
-    [(aNPC_ACTOR_CLASS_SLOT_SIZE >= (sizeof(NPC_ACTOR) + 15)) ? 1 : -1];
+typedef char aNPC_pc_actor_slot_backing_too_small[(aNPC_ACTOR_CLASS_SLOT_SIZE >= sizeof(NPC_ACTOR)) ? 1 : -1];
+#else
+typedef struct {
+    u64 align;
+    u8 buf[aNPC_ACTOR_CLASS_SLOT_SIZE];
+} aNPC_actor_class_overlay_c;
 #endif
 
 typedef struct {

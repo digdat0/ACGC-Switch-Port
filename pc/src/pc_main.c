@@ -78,7 +78,7 @@ static LONG WINAPI pc_veh_handler(PEXCEPTION_POINTERS ep) {
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
-#else
+#elif !defined(TARGET_SWITCH) /* TODO Switch: libnx __libnx_exception_handler */
 /* POSIX equivalent of VEH — longjmp from signal handler (POSIX-defined for program faults) */
 static void pc_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     (void)ucontext;
@@ -104,6 +104,8 @@ void pc_crash_protection_init(void) {
     if (!installed) {
 #ifdef _WIN32
         AddVectoredExceptionHandler(1, pc_veh_handler);
+#elif defined(TARGET_SWITCH)
+        /* no signals on Switch: a fault ends the program (crash report in the Atmosphere log) */
 #else
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
@@ -139,6 +141,13 @@ void pc_platform_init(void) {
     /* The system back button/gesture opens the pause menu instead of closing the activity. */
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
+#ifdef TARGET_SWITCH
+#define SWLOG(...) printf("[AC/Switch] " __VA_ARGS__)
+    extern void ac_switch_log_gl(void);
+#else
+#define SWLOG(...) ((void)0)
+#endif
+    SWLOG("SDL_Init\n");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO | SDL_INIT_TIMER) < 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         exit(1);
@@ -156,6 +165,10 @@ void pc_platform_init(void) {
 #endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+#ifdef TARGET_SWITCH
+    /* GPU-bound on Switch (measured: 1080p + 4x MSAA = ~130 ms/frame in town): no MSAA */
+    g_pc_settings.msaa = 0;
+#endif
 #ifdef PC_ENHANCEMENTS
     if (g_pc_settings.msaa > 0) {
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
@@ -167,7 +180,15 @@ void pc_platform_init(void) {
         Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
         int win_w = g_pc_settings.window_width;
         int win_h = g_pc_settings.window_height;
-#ifdef TARGET_ANDROID
+#if defined(TARGET_SWITCH)
+        /* SDL's Switch backend sizes the framebuffer from the window: fullscreen-desktop
+         * means 1920x1080 even in handheld. Render 720p (the handheld panel); the
+         * compositor scales it when docked. */
+        flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
+        /* the screen; the game's render size is switch_glue.c's offscreen target (dynamic) */
+        win_w = 1280;
+        win_h = 720;
+#elif defined(TARGET_ANDROID)
         /* SDL requests immersive Android system UI and the full drawable. */
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else
@@ -177,6 +198,7 @@ void pc_platform_init(void) {
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
         }
 #endif
+        SWLOG("SDL_CreateWindow %dx%d flags 0x%x\n", win_w, win_h, (unsigned)flags);
         g_pc_window = SDL_CreateWindow(
             PC_WINDOW_TITLE,
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -189,7 +211,12 @@ void pc_platform_init(void) {
         exit(1);
     }
 
+    SWLOG("SDL_GL_CreateContext\n");
     g_pc_gl_context = SDL_GL_CreateContext(g_pc_window);
+    SWLOG("SDL_GL_CreateContext -> %p (%s)\n", (void*)g_pc_gl_context, g_pc_gl_context ? "ok" : SDL_GetError());
+#ifdef TARGET_SWITCH
+    if (g_pc_gl_context) ac_switch_log_gl();
+#endif
     if (!g_pc_gl_context) {
         fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError());
         SDL_DestroyWindow(g_pc_window);
@@ -207,7 +234,13 @@ void pc_platform_init(void) {
     }
 #endif
 
-#ifdef TARGET_ANDROID
+#if defined(TARGET_SWITCH)
+    {
+        /* settings.ini switch_fps = 30: every frame shown for exactly two refreshes (even pacing) */
+        extern int g_pc_switch_fps;
+        SDL_GL_SetSwapInterval(g_pc_switch_fps == 30 ? 2 : 1);
+    }
+#elif defined(TARGET_ANDROID)
     /* Present on vsync: unthrottled swaps make the compositor queue several
      * frames late (FrameIsLate: queued_frames >= 2). Timer pacing stays 60 Hz. */
     SDL_GL_SetSwapInterval(1);
@@ -223,12 +256,25 @@ void pc_platform_init(void) {
     }
 #endif
 
+#ifdef TARGET_SWITCH
+    {
+        /* launch mode and disc image first: if either is wrong, say so and exit before the
+         * shader compiles and disc reads (switch_glue.c) */
+        extern void ac_switch_preflight(void);
+        ac_switch_preflight();
+    }
+    { extern void ac_switch_loading(const char*, float); ac_switch_loading("PREPARING GRAPHICS", 0.05f); }
+#endif
     pc_gx_init();
+#ifndef TARGET_SWITCH
+    /* HD texture packs are not supported on the Switch: a full pack (19,000 files) added ~30 s of
+     * start-up scanning and drew the island black */
     pc_texture_pack_init();
 #ifdef PC_ENHANCEMENTS
     if (g_pc_settings.preload_textures) {
         pc_texture_pack_preload_all();
     }
+#endif
 #endif
 }
 
@@ -249,7 +295,9 @@ void pc_platform_shutdown(void) {
     pc_audio_shutdown();
     pc_audio_mq_shutdown();
     PADCleanup();
+#ifndef TARGET_SWITCH
     pc_texture_pack_shutdown();
+#endif
     pc_gx_shutdown();
 
     if (g_pc_gl_context) {
@@ -264,6 +312,12 @@ void pc_platform_shutdown(void) {
 }
 
 void pc_platform_update_window_size(void) {
+#ifdef TARGET_SWITCH
+    /* The game renders into switch_glue.c's offscreen target at the dynamic resolution */
+    extern void ac_switch_rt_size(int* w, int* h);
+    ac_switch_rt_size(&g_pc_window_w, &g_pc_window_h);
+    return;
+#endif
     SDL_GL_GetDrawableSize(g_pc_window, &g_pc_window_w, &g_pc_window_h);
     if (g_pc_window_w <= 0) g_pc_window_w = PC_SCREEN_WIDTH;
     if (g_pc_window_h <= 0) g_pc_window_h = PC_SCREEN_HEIGHT;
@@ -271,7 +325,22 @@ void pc_platform_update_window_size(void) {
 
 void pc_platform_swap_buffers(void) {
     pc_gx_draw_pending();
+#ifdef TARGET_SWITCH
+    {   /* diagnostics: glFinish makes the GPU's time for this frame measurable (stat 2) */
+        extern void ac_switch_stat(int id, Uint64 start);
+        extern int ac_switch_sample_frame(void);
+        extern void ac_switch_rt_present(void);
+        ac_switch_rt_present(); /* offscreen target -> screen (scaled) */
+        Uint64 t0 = SDL_GetPerformanceCounter();
+        (void)ac_switch_sample_frame;
+        SDL_GL_SwapWindow(g_pc_window);
+        ac_switch_stat(3, t0);
+    }
+    extern void ac_switch_frame(void);
+    ac_switch_frame();
+#else
     SDL_GL_SwapWindow(g_pc_window);
+#endif
 }
 
 int pc_platform_poll_events(void) {
@@ -474,7 +543,17 @@ int main(int argc, char* argv[]) {
 #endif
 
     /* exe image range for seg2k0 — BSS can overlap N64 segment addresses */
-#ifdef _WIN32
+#if defined(TARGET_SWITCH)
+    {
+        /* __start__ is absolute (0) under PIE: switch_glue.c asks the kernel for the load address */
+        extern void ac_switch_image_range(unsigned long long* base, unsigned long long* end);
+        unsigned long long b, e;
+        ac_switch_image_range(&b, &e);
+        pc_image_base = (uintptr_t)b;
+        pc_image_end = (uintptr_t)e;
+        fprintf(stderr, "[PC] image 0x%llx-0x%llx\n", b, e);
+    }
+#elif defined(_WIN32)
     {
         HMODULE exe = GetModuleHandle(NULL);
         IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)exe;
@@ -551,7 +630,13 @@ int main(int argc, char* argv[]) {
     pc_settings_load();
     pc_keybindings_load();
     pc_platform_init();
+#ifdef TARGET_SWITCH
+    { extern void ac_switch_loading(const char*, float); ac_switch_loading("OPENING DISC", 0.62f); }
+#endif
     pc_disc_init();
+#ifdef TARGET_SWITCH
+    { extern void ac_switch_loading(const char*, float); ac_switch_loading("LOADING GAME DATA", 0.65f); }
+#endif
     if (!pc_assets_init()) {
         const char* msg =
             "No game data found.\n\n"
@@ -564,6 +649,9 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+#ifdef TARGET_SWITCH
+    { extern void ac_switch_loading(const char*, float); ac_switch_loading("STARTING GAME", 0.95f); }
+#endif
     ac_entry();                         /* sets HotStartEntry = &entry */
     boot_main(argc, (const char**)argv); /* full init → HotStartEntry → game loop */
 

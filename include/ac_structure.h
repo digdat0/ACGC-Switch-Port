@@ -13,6 +13,12 @@ extern "C" {
 
 #ifdef TARGET_PC
 #define aSTR_ACTOR_TBL_COUNT 32
+/* Bytes per structure actor slot (ac_structure.c). Structure profiles are larger than
+ * STRUCTURE_ACTOR on PC (delta time), and on 64-bit builds every pointer doubles: there most
+ * structures are 0x358 bytes and the shrine 0x360, so the old 0x300 slots overran into the next
+ * actor's header (its npc_id), which left invisible-but-solid sign markers and freed structure
+ * memory with the wrong allocator. Actor_malloc_actor_class refuses a structure that doesn't fit. */
+#define aSTR_PC_ACTOR_SLOT_SIZE 0x400
 #else
 #define aSTR_ACTOR_TBL_COUNT 9
 #endif

@@ -43,6 +43,18 @@ static SDL_atomic_t audio_thread_running;
 
 static int pc_audio_producer_func(void* data) {
     (void)data;
+#ifdef TARGET_SWITCH
+    {
+        /* SDL starts threads on the main thread's core (0) at its priority: while the main thread
+         * renders, the software DSP mix starved and the sound lagged. Give it core 1 to itself and
+         * a priority above the main thread (0x2C; lower number = higher priority). */
+        extern u32 svcSetThreadCoreMask(u32 handle, s32 core, u32 mask);
+        extern u32 svcSetThreadPriority(u32 handle, u32 prio);
+        u32 rc1 = svcSetThreadCoreMask(0xFFFF8000 /* CUR_THREAD_HANDLE */, 1, 1u << 1);
+        u32 rc2 = svcSetThreadPriority(0xFFFF8000, 0x2B);
+        printf("[AUDIO] producer on core 1, priority 0x2B (rc 0x%x, 0x%x)\n", (unsigned)rc1, (unsigned)rc2);
+    }
+#endif
     while (SDL_AtomicGet(&audio_thread_running)) {
         int fill = pc_audio_get_buffer_fill();
         if (fill < AUDIO_PRODUCE_THRESHOLD) {

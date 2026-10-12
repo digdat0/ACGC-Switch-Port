@@ -24,9 +24,9 @@ ACTOR_PROFILE Structure_Profile = { mAc_PROFILE_STRUCTURE,
 
 static u8 aSTR_overlay[aSTR_ACTOR_TBL_COUNT][aSTR_OVERLAY_SIZE];
 #ifdef TARGET_PC
-/* Structure profiles such as TOUDAI_ACTOR are larger than STRUCTURE_ACTOR because of Delta time. 
- * If you are modding, be careful to not make the same mistake. */
-#define aSTR_PC_ACTOR_SLOT_SIZE 0x300
+/* Structure profiles such as TOUDAI_ACTOR are larger than STRUCTURE_ACTOR because of Delta time.
+ * If you are modding, be careful to not make the same mistake. The slot size
+ * (aSTR_PC_ACTOR_SLOT_SIZE) is in ac_structure.h, with why it is 0x400. */
 
 typedef union {
     u64 align;

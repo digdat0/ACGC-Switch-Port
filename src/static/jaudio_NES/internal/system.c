@@ -1023,6 +1023,12 @@ static uintptr_t pc_get_entry_addr(ArcHeader* header, s32 idx) {
     return (uintptr_t)header->entries[idx].addr;
 }
 
+/* For readers in other files (melody.c, memory.c): on 64-bit entries[].addr keeps only the 32-bit
+ * offset, the relocated address is in the parallel array */
+uintptr_t pc_audio_entry_addr(ArcHeader* header, s32 idx) {
+    return pc_get_entry_addr(header, idx);
+}
+
 static void pc_set_entry_addr(ArcHeader* header, s32 idx, uintptr_t addr) {
     uintptr_t* relocs = NULL;
     if (header == AG.seq_header) relocs = AG.seq_relocs;

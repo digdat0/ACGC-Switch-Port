@@ -1,0 +1,17 @@
+Build only: Python 3.12 removed distutils, which Mesa 20.1's mako version check imports (devkitPro's
+MSYS2 ships Python 3.12). Compare the version without it. No effect on the compiled driver.
+
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -808,9 +808,8 @@
+ has_mako = run_command(
+   prog_python, '-c',
+   '''
+-from distutils.version import StrictVersion
+ import mako
+-assert StrictVersion(mako.__version__) > StrictVersion("0.8.0")
++assert tuple(int(x) for x in mako.__version__.split(".")[:2]) > (0, 8)
+   ''')
+ if has_mako.returncode() != 0
+   error('Python (3.x) mako module >= 0.8.0 required to build mesa.')

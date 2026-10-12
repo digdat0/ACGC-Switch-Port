@@ -3517,6 +3517,10 @@ void emu64::dl_G_SPNOOP() {
 #endif
 }
 
+#ifdef TARGET_SWITCH
+extern "C" int ac_switch_ptr_ok(const void* p);
+#endif
+
 void emu64::dl_G_DL(void) {
     static char s[256];
     Gfx* gfx = this->gfx_p;
@@ -3530,6 +3534,20 @@ void emu64::dl_G_DL(void) {
     if (this->work_ptr == NULL) {
         return;
     }
+#ifdef TARGET_SWITCH
+    {
+        /* A junk 32-bit address can recover to unmapped memory: skip the list, don't crash */
+        static int bad_dl_logged;
+        if (!ac_switch_ptr_ok(this->work_ptr)) {
+            if (bad_dl_logged < 20) {
+                bad_dl_logged++;
+                fprintf(stderr, "[emu64] skipped G_DL to invalid %p (w1=0x%llx)\n", this->work_ptr,
+                        (unsigned long long)gfx->words.w1);
+            }
+            return;
+        }
+    }
+#endif
     {
         /* Validate only regular F3DEX display lists.
          * G_DL_GXDL payload is a GX binary command stream, not a Gfx list. */
