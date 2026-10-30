@@ -6,6 +6,7 @@
 #include "jaudio_NES/audiowork.h"
 #ifdef TARGET_PC
 #include "pc_bswap.h"
+#include <string.h>
 #endif
 
 static s32 current_sub_track = 0;
@@ -642,6 +643,16 @@ extern void Na_Inst(u16 inst, u8* pData) {
 }
 
 static void Na_MelodyStart(u16 voice, s16 subTrack, const u8* pData) {
+#ifdef TARGET_PC
+    /* The melody sequence reads its notes through this pointer (sfx_state) and can also write
+     * through it. Hand it a private copy, so a playing tune never changes the caller's notes:
+     * the town tune editor saves its own buffer when you press OK. */
+    static u8 s_notes[16][32];
+    if (pData != NULL) {
+        memcpy(s_notes[subTrack & 15], pData, 16);
+        pData = s_notes[subTrack & 15];
+    }
+#endif
     Nap_SetS8(NA_MAKE_COMMAND(0x06, 0x00, subTrack, 0x00), 1);
     s32 unused = Nap_SendStart();
     Nap_WaitVsync();

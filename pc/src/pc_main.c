@@ -152,6 +152,15 @@ void pc_platform_init(void) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         exit(1);
     }
+#ifdef TARGET_SWITCH
+    /* SDL's built-in Switch mapping is positional (Xbox layout: a:b1, b:b0, x:b3, y:b2), which swaps
+     * A/B and X/Y. Map by label instead, so the Switch's A is the GameCube A everywhere. */
+    if (SDL_GameControllerAddMapping("000038f853776974636820436f6e7400,Switch Controller,"
+        "a:b0,b:b1,back:b11,dpdown:b15,dpleft:b12,dpright:b14,dpup:b13,leftshoulder:b6,leftstick:b4,"
+        "lefttrigger:b8,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b5,righttrigger:b9,rightx:a2,"
+        "righty:a3,start:b10,x:b2,y:b3,") < 0)
+        SWLOG("controller mapping not set: %s\n", SDL_GetError());
+#endif
 
 #ifdef TARGET_ANDROID
     /* Android: OpenGL ES 3 context (the renderer subset is ES3 compatible) */

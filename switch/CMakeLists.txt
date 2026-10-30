@@ -182,7 +182,7 @@ include_directories("${CMAKE_BINARY_DIR}/generated")
 
 # App name and version: Homebrew Menu (NACP) and the loading screen
 set(AC_APP_NAME "Animal Crossing gcNX")
-set(AC_APP_VERSION "1.0")
+set(AC_APP_VERSION "1.0.1")
 add_compile_definitions(AC_APP_NAME="${AC_APP_NAME}" AC_APP_VERSION="${AC_APP_VERSION}")
 
 # =============================================================================
