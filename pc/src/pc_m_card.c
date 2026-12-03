@@ -1136,15 +1136,39 @@ int mCD_SaveStation_NextLand_bg(s32* chan) {
     return mCD_TRANS_ERR_NONE;
 }
 
-/* Save passport file on Card B (simplified for PC).
- * On GC this creates a separate GCI file; on PC the passport is just in memory. */
+/* Train departure with no other town on Card B (issue #5).
+ * On GC this path saves the current town (Passport_set_data + write_main) and
+ * writes a passport file to the other card; the game then returns to the title.
+ * The PC port keeps no passport file, so it only saves the town, the same way
+ * mCD_SaveHome_bg does. The player is NOT marked away (exists=FALSE): with no
+ * passport to bring them back, the next load would treat them as having quit
+ * mid-trip (gyroid face, emptied pockets; m_start_data_init.c:426). */
 int mCD_SaveStation_Passport_bg(s32* chan) {
-    if (chan) *chan = mCD_SLOT_B;
+    int slot = mCD_GetThisLandSlotNo();
+    int result;
 
-    /* The passport is already built in l_mcd_foreigner_file from SaveStation_NextLand_bg.
-     * On PC we don't need to write a separate passport GCI file — the foreigner data
-     * persists in memory through the town transition (mCD_toNextLand). */
-    OSReport("[PC] SaveStation_Passport: passport ready in memory\n");
+    /* Passport_set_data side effects: play time, wisps, reset code, money rock */
+    pc_save_pre_write_side_effects(0);
+    mHm_KeepHouseSize(Common_Get(player_no));
+
+    if (slot == mCD_SLOT_B && l_card_b_gci_path[0] != '\0') {
+        /* Visiting Card B's town and Card A's home town wasn't found */
+        char tmp_path[320];
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", l_card_b_gci_path);
+        result = pc_save_write_gci_to(l_card_b_gci_path, tmp_path);
+        if (chan) *chan = mCD_SLOT_B;
+    } else {
+        result = pc_save_write_gci();
+        if (chan) *chan = mCD_SLOT_A;
+    }
+
+    if (!result) {
+        /* Station master shows the save error instead of departing */
+        OSReport("[PC] SaveStation_Passport: save failed!\n");
+        return mCD_TRANS_ERR_IOERROR;
+    }
+
+    OSReport("[PC] SaveStation_Passport: town saved (no other town)\n");
     return mCD_TRANS_ERR_NONE;
 }
 
